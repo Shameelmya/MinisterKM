@@ -146,6 +146,11 @@ const SelectBox = ({ value, onChange, children, disabled, className = '' }) => (
 
 const isTentative = (p) => p.tentative === true;
 
+// Staff with "Can add programmes" send requests; they join the schedule only after an admin approves.
+const isPendingRequest = (p) => p.approvalStatus === 'pending';
+const isRejectedRequest = (p) => p.approvalStatus === 'rejected';
+const isInSchedule = (p) => !isPendingRequest(p) && !isRejectedRequest(p);
+
 // Entries created before the publish feature have no `published` field and stay visible.
 const isVisibleToViewers = (p) => p.published !== false;
 
@@ -452,6 +457,8 @@ const ProgramForm = ({ initialData, onSubmit, onCancel, isSaving }) => {
   // New entries start tentative; editing keeps whatever the entry already is.
   const isNewEntry = !initialData?.id;
   const [tentative, setTentative] = useState(isNewEntry ? true : initialData?.tentative === true);
+  const formCtx = useContext(AppContext);
+  const canChooseTentative = !!formCtx?.permissions?.canAdd;
   const constituencyOptions = KERALA_CONSTITUENCIES[district] || [];
 
   const handleSubmit = (e) => {
@@ -477,7 +484,7 @@ const ProgramForm = ({ initialData, onSubmit, onCancel, isSaving }) => {
       priority,
       district: district || null,
       constituency: district && district !== OTHER_DISTRICT ? (constituency || null) : null,
-      tentative: entryMode === 'schedule' ? tentative : false
+      tentative: entryMode === 'schedule' ? (canChooseTentative ? tentative : true) : false
     });
   };
 
@@ -487,7 +494,8 @@ const ProgramForm = ({ initialData, onSubmit, onCancel, isSaving }) => {
   return (
     <form onSubmit={handleSubmit} className="space-y-6">
       
-      {/* Type Toggle */}
+      {/* Type Toggle (staff requests are always schedule entries) */}
+      {canChooseTentative && (
       <div className="flex bg-stone-100 p-1.5 rounded-xl">
         <button
           type="button"
@@ -504,6 +512,7 @@ const ProgramForm = ({ initialData, onSubmit, onCancel, isSaving }) => {
           To-Do Entry
         </button>
       </div>
+      )}
 
       {/* Priority Selection */}
       <div>
@@ -609,7 +618,7 @@ const ProgramForm = ({ initialData, onSubmit, onCancel, isSaving }) => {
         </div>
       </div>
 
-      {entryMode === 'schedule' && (
+      {entryMode === 'schedule' && canChooseTentative && (
         <label className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-stone-200 cursor-pointer select-none">
           <div>
             <div className="text-sm font-medium text-stone-700">Tentative</div>
@@ -747,7 +756,7 @@ const CalendarModal = ({ isOpen, onClose, selectedDate, onSelectDate }) => {
           const counts = {};
           snapshot.forEach(doc => {
             const data = doc.data();
-            if (data.type !== 'todo' && (!isViewer || isVisibleToViewers(data))) {
+            if (data.type !== 'todo' && isInSchedule(data) && (!isViewer || isVisibleToViewers(data))) {
               counts[data.date] = (counts[data.date] || 0) + 1;
             }
           });
@@ -949,6 +958,7 @@ const PrintModal = ({ isOpen, onClose, onPrint, viewMode, currentDate, programsC
         }
         
         const relevant = progs.filter(p => {
+          if (!isInSchedule(p)) return false;
           if (isViewer && !isVisibleToViewers(p)) return false;
           if (viewMode === 'schedule') return !p.type || p.type === 'schedule';
           return p.type === 'todo';
@@ -1325,13 +1335,19 @@ const ProgramCard = ({ program }) => {
           </div>
         )}
 
-        {(program.addedBy || program._pending || (permissions.seesAll && isUnpublished)) && (
+        {(program.addedBy || program.requestedBy || program._pending || (permissions.seesAll && isUnpublished)) && (
           <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 leading-none whitespace-nowrap">
-            {permissions.seesAll && isUnpublished && (
+            {isPendingRequest(program) && (
+              <span className="text-[8px] font-semibold uppercase tracking-wider text-sky-700 bg-sky-50 border border-sky-200 rounded px-1 py-[1px]">Awaiting approval</span>
+            )}
+            {permissions.seesAll && isUnpublished && !isPendingRequest(program) && (
               <span className="text-[8px] font-semibold uppercase tracking-wider text-stone-500 bg-stone-100 border border-stone-200 rounded px-1 py-[1px]">Not published</span>
             )}
             {program.addedBy && (
               <span className="text-[9px] font-light text-stone-400 tracking-wide">Added by {getAdminLabel(program.addedBy)}</span>
+            )}
+            {program.requestedBy && (
+              <span className="text-[9px] font-light text-stone-400 tracking-wide">Requested by {program.requestedBy}</span>
             )}
             {program._pending && (
               <span className="text-[9px] font-light text-sky-600 tracking-wide">Syncing…</span>
@@ -1585,6 +1601,7 @@ const GlobalSearchModal = ({ isOpen, onClose, onOpenDate, onPrint, isViewer }) =
     if (!hasFilter) return [];
     const q = text.trim().toLowerCase();
     return allPrograms.filter(p => {
+      if (!isInSchedule(p)) return false;
       if (isViewer && (!isVisibleToViewers(p) || p.type === 'todo')) return false;
       if (district && p.district !== district) return false;
       if (constituency && p.constituency !== constituency) return false;
@@ -1723,6 +1740,98 @@ const GlobalSearchModal = ({ isOpen, onClose, onOpenDate, onPrint, isViewer }) =
   );
 };
 
+const IconInbox = ({ size = 20, className = "" }) => (
+  <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
+);
+
+const usePendingRequests = () => {
+  const [items, setItems] = useState([]);
+  useEffect(() => {
+    const q = query(collection(db, 'programs'), where('approvalStatus', '==', 'pending'));
+    const unsub = onSnapshot(q, (snap) => {
+      const list = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      list.sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.time || '').localeCompare(b.time || ''));
+      setItems(list);
+    }, (err) => console.error('Requests error:', err));
+    return () => unsub();
+  }, []);
+  return items;
+};
+
+// Header button for admins: staff requests waiting for approval.
+const RequestsButton = ({ onOpen }) => {
+  const items = usePendingRequests();
+  return (
+    <button
+      onClick={onOpen}
+      className="relative p-2 text-[#7a6b63] hover:text-[#3a2e26] hover:bg-[#eae6e1] rounded-lg transition-colors"
+      title="Requests"
+    >
+      <IconInbox size={18} />
+      {items.length > 0 && (
+        <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 bg-red-600 text-white text-[10px] font-bold rounded-full flex items-center justify-center border-2 border-white">
+          {items.length > 9 ? '9+' : items.length}
+        </span>
+      )}
+    </button>
+  );
+};
+
+const RequestsPanel = ({ onClose, onApprove, onReject }) => {
+  const items = usePendingRequests();
+  const [confirmReject, setConfirmReject] = useState(null);
+  return (
+    <div className="fixed inset-0 z-50 bg-black/30 flex items-start sm:items-center justify-center sm:p-4" onClick={onClose}>
+      <div className="w-full h-full sm:h-auto sm:max-h-[85vh] sm:max-w-xl bg-white sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between px-4 py-3 border-b border-stone-100 flex-shrink-0" style={{ paddingTop: 'max(0.75rem, env(safe-area-inset-top))' }}>
+          <div>
+            <h3 className="font-semibold text-[#3a2e26]">Programme requests</h3>
+            <p className="text-[11px] text-stone-400">Approved requests are added as Tentative and not published</p>
+          </div>
+          <button onClick={onClose} className="p-2 text-stone-400 hover:text-stone-700 hover:bg-stone-100 rounded-full" aria-label="Close">
+            <IconX size={20} />
+          </button>
+        </div>
+        <div className="flex-1 overflow-y-auto divide-y divide-stone-100">
+          {items.length === 0 ? (
+            <p className="p-10 text-center text-sm text-stone-400">No pending requests.</p>
+          ) : items.map(p => {
+            const place = [p.constituency, p.district].filter(Boolean).join(', ');
+            return (
+              <div key={p.id} className="px-4 py-4">
+                <p className="text-xs font-semibold text-[#4a3b32]">
+                  {new Date(p.date + 'T00:00:00').toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}
+                  {p.time && p.type !== 'todo' && <span> · {formatTime12(p.time)}</span>}
+                </p>
+                <p className="text-sm font-medium text-stone-900 mt-1 whitespace-pre-wrap break-words">{p.eventName}</p>
+                <div className="mt-1.5 space-y-0.5 text-xs text-stone-500">
+                  {p.coName && <p>C/o: {p.coName}</p>}
+                  {p.contactNumber && <p>Ph: <a href={`tel:${p.contactNumber}`} className="text-[#4a3b32]">{p.contactNumber}</a></p>}
+                  {place && <p>{place}</p>}
+                  {p.locationLink && <p><a href={p.locationLink} target="_blank" rel="noopener noreferrer" className="text-blue-600">View location</a></p>}
+                </div>
+                <p className="text-[10px] text-stone-400 mt-1.5">Requested by {p.requestedBy || 'staff'}</p>
+                {confirmReject === p.id ? (
+                  <div className="mt-3 flex items-center gap-2">
+                    <span className="text-xs text-stone-600 flex-1">Reject this request?</span>
+                    <button onClick={() => setConfirmReject(null)} className="px-3 py-2 text-xs font-semibold rounded-xl bg-stone-100 text-stone-700">Cancel</button>
+                    <button onClick={() => { onReject(p); setConfirmReject(null); }} className="px-3 py-2 text-xs font-semibold rounded-xl bg-red-600 text-white">Reject</button>
+                  </div>
+                ) : (
+                  <div className="mt-3 grid grid-cols-2 gap-2">
+                    <button onClick={() => setConfirmReject(p.id)} className="py-2.5 text-sm font-semibold rounded-xl border border-stone-200 text-stone-600 hover:bg-stone-50">Reject</button>
+                    <button onClick={() => onApprove(p)} className="py-2.5 text-sm font-semibold rounded-xl bg-green-600 text-white hover:bg-green-700">Approve</button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+};
+
 const IconBell = ({ size = 20, className = "" }) => (
   <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
 );
@@ -1823,6 +1932,7 @@ const SettingsModal = ({ isOpen, onClose }) => {
   const [newStaffName, setNewStaffName] = useState('');
   const [newStaffPassword, setNewStaffPassword] = useState('');
   const [newStaffSeesAll, setNewStaffSeesAll] = useState(false);
+  const [newStaffCanAdd, setNewStaffCanAdd] = useState(false);
   const [isAddingStaff, setIsAddingStaff] = useState(false);
   const [loadingStaff, setLoadingStaff] = useState(false);
 
@@ -1860,11 +1970,13 @@ const SettingsModal = ({ isOpen, onClose }) => {
         password: newStaffPassword.trim(),
         isEnabled: true,
         canSeeAll: newStaffSeesAll,
+        canAdd: newStaffCanAdd,
         createdAt: new Date().toISOString()
       });
       setNewStaffName('');
       setNewStaffPassword('');
       setNewStaffSeesAll(false);
+      setNewStaffCanAdd(false);
       fetchStaff();
     } catch (error) {
       alert('Error adding staff: ' + error.message);
@@ -1877,6 +1989,16 @@ const SettingsModal = ({ isOpen, onClose }) => {
     try {
       await updateDoc(doc(db, 'staff', staff.id), { canSeeAll: next });
       setStaffList(prev => prev.map(s => s.id === staff.id ? { ...s, canSeeAll: next } : s));
+    } catch (error) {
+      alert('Error updating staff permission: ' + error.message);
+    }
+  };
+
+  const toggleStaffCanAdd = async (staff) => {
+    const next = staff.canAdd !== true;
+    try {
+      await updateDoc(doc(db, 'staff', staff.id), { canAdd: next });
+      setStaffList(prev => prev.map(s => s.id === staff.id ? { ...s, canAdd: next } : s));
     } catch (error) {
       alert('Error updating staff permission: ' + error.message);
     }
@@ -2048,6 +2170,22 @@ const SettingsModal = ({ isOpen, onClose }) => {
                         <span className={`bg-white w-4 h-4 rounded-full shadow-sm transform transition-transform ${newStaffSeesAll ? 'translate-x-4' : 'translate-x-0'}`}></span>
                       </button>
                     </div>
+                  </div>
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                    <div className="flex-1 flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl border border-stone-200 bg-stone-50/60">
+                      <div className="leading-tight">
+                        <div className="text-sm font-medium text-stone-700">Can add programmes</div>
+                        <div className="text-[11px] text-stone-400">Sent as a request; added only after an admin approves.</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setNewStaffCanAdd(v => !v)}
+                        className={`w-10 h-6 flex items-center rounded-full p-1 transition-colors flex-shrink-0 ${newStaffCanAdd ? 'bg-[#4a3b32]' : 'bg-stone-300'}`}
+                        aria-pressed={newStaffCanAdd}
+                      >
+                        <span className={`bg-white w-4 h-4 rounded-full shadow-sm transform transition-transform ${newStaffCanAdd ? 'translate-x-4' : 'translate-x-0'}`}></span>
+                      </button>
+                    </div>
                     <button type="submit" disabled={isAddingStaff} className="px-6 py-2.5 bg-[#4a3b32] text-white font-semibold rounded-xl hover:bg-[#3a2e26] transition-colors shadow-md">{isAddingStaff ? 'Adding...' : 'Add'}</button>
                   </div>
                 </form>
@@ -2060,14 +2198,15 @@ const SettingsModal = ({ isOpen, onClose }) => {
                       <th className="px-2 sm:px-4 py-2 sm:py-3 font-semibold">Name</th>
                       <th className="px-2 sm:px-4 py-2 sm:py-3 font-semibold">Password</th>
                       <th className="px-2 sm:px-4 py-2 sm:py-3 font-semibold text-center">See all</th>
+                      <th className="px-2 sm:px-4 py-2 sm:py-3 font-semibold text-center">Can add</th>
                       <th className="px-2 sm:px-4 py-2 sm:py-3 font-semibold text-right">Access</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-stone-200">
                     {loadingStaff ? (
-                      <tr><td colSpan="4" className="p-6 text-center text-sm text-stone-400">Loading staff...</td></tr>
+                      <tr><td colSpan="5" className="p-6 text-center text-sm text-stone-400">Loading staff...</td></tr>
                     ) : staffList.length === 0 ? (
-                      <tr><td colSpan="4" className="p-6 text-center text-sm text-stone-400">No staff accounts found.</td></tr>
+                      <tr><td colSpan="5" className="p-6 text-center text-sm text-stone-400">No staff accounts found.</td></tr>
                     ) : (
                       staffList.map(staff => (
                         <tr key={staff.id} className="hover:bg-stone-50/50">
@@ -2080,6 +2219,15 @@ const SettingsModal = ({ isOpen, onClose }) => {
                               title={staff.canSeeAll ? 'Sees all programmes' : 'Sees only published programmes'}
                             >
                               <div className={`bg-white w-4 h-4 rounded-full shadow-sm transform transition-transform ${staff.canSeeAll ? 'translate-x-4' : 'translate-x-0'}`}></div>
+                            </button>
+                          </td>
+                          <td className="px-2 sm:px-4 py-2 sm:py-3 text-center">
+                            <button
+                              onClick={() => toggleStaffCanAdd(staff)}
+                              className={`w-10 h-6 inline-flex items-center rounded-full p-1 transition-colors ${staff.canAdd ? 'bg-[#4a3b32]' : 'bg-stone-300'}`}
+                              title={staff.canAdd ? 'Can send programme requests' : 'View only'}
+                            >
+                              <div className={`bg-white w-4 h-4 rounded-full shadow-sm transform transition-transform ${staff.canAdd ? 'translate-x-4' : 'translate-x-0'}`}></div>
                             </button>
                           </td>
                           <td className="px-2 sm:px-4 py-2 sm:py-3 text-right">
@@ -2509,6 +2657,14 @@ const MainApp = () => {
   
   const [isInChargeOpen, setIsInChargeOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [isRequestsOpen, setIsRequestsOpen] = useState(false);
+  const [toast, setToast] = useState(null);
+  const toastTimer = useRef(null);
+  const showToast = (msg) => {
+    setToast(msg);
+    clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 3500);
+  };
 
   const recognitionRef = useRef(null);
   const transcriptRef = useRef('');
@@ -2519,18 +2675,21 @@ const MainApp = () => {
   // View Only staff marked "See all" also see unpublished entries. Read live, so a change
   // in Settings applies without signing in again.
   const [staffSeesAll, setStaffSeesAll] = useState(false);
+  const [staffCanRequest, setStaffCanRequest] = useState(false);
   useEffect(() => {
-    if (user.role !== ROLES.PS_VIEW || !user.staffId) { setStaffSeesAll(false); return; }
+    if (user.role !== ROLES.PS_VIEW || !user.staffId) { setStaffSeesAll(false); setStaffCanRequest(false); return; }
     const unsub = onSnapshot(doc(db, 'staff', user.staffId), (snap) => {
-      setStaffSeesAll(snap.exists() && snap.data().canSeeAll === true);
-    }, (err) => { console.error('Staff permission error:', err); setStaffSeesAll(false); });
+      const d = snap.exists() ? snap.data() : {};
+      setStaffSeesAll(d.canSeeAll === true);
+      setStaffCanRequest(d.canAdd === true && d.isEnabled !== false);
+    }, (err) => { console.error('Staff permission error:', err); setStaffSeesAll(false); setStaffCanRequest(false); });
     return () => unsub();
   }, [user.role, user.staffId]);
 
   const permissions = useMemo(() => {
     const base = getPermissions(user.role);
-    return { ...base, seesAll: base.canPublish || staffSeesAll };
-  }, [user.role, staffSeesAll]);
+    return { ...base, seesAll: base.canPublish || staffSeesAll, canRequest: !base.canAdd && staffCanRequest };
+  }, [user.role, staffSeesAll, staffCanRequest]);
   const dateStr = getLocalDateString(currentDate);
 
   useEffect(() => {
@@ -2544,10 +2703,11 @@ const MainApp = () => {
       if (hash !== '#settings' && isSettingsOpen) setIsSettingsOpen(false);
       if (hash !== '#logout' && isLogoutConfirmOpen) setIsLogoutConfirmOpen(false);
       if (hash !== '#search' && isSearchOpen) setIsSearchOpen(false);
+      if (hash !== '#requests' && isRequestsOpen) setIsRequestsOpen(false);
     };
     window.addEventListener('hashchange', handleHashChange);
     return () => window.removeEventListener('hashchange', handleHashChange);
-  }, [isAddOpen, editProgram, isCalendarOpen, isPrintOpen, isInChargeOpen, isSettingsOpen, isLogoutConfirmOpen, isSearchOpen]);
+  }, [isAddOpen, editProgram, isCalendarOpen, isPrintOpen, isInChargeOpen, isSettingsOpen, isLogoutConfirmOpen, isSearchOpen, isRequestsOpen]);
 
   const openModal = (hash, setter, value = true) => {
     setter(value);
@@ -2602,6 +2762,9 @@ const MainApp = () => {
   const displayPrograms = useMemo(() => {
     // First filter by active view mode
     let filtered = programs.filter(p => {
+      if (isRejectedRequest(p)) return false;
+      // A pending request shows only to the staff member who sent it (admins see it under Requests).
+      if (isPendingRequest(p)) return !!user.staffId && p.requestedByStaffId === user.staffId;
       if (!permissions.seesAll && !isVisibleToViewers(p)) return false;
       if (viewMode === 'schedule') return !p.type || p.type === 'schedule';
       return p.type === 'todo';
@@ -2642,7 +2805,7 @@ const MainApp = () => {
     }
     
     return sorted;
-  }, [programs, sortBy, permissions.canViewPriority, permissions.seesAll, viewMode]);
+  }, [programs, sortBy, permissions.canViewPriority, permissions.seesAll, viewMode, user.staffId]);
 
   const printPrograms = useMemo(() => {
     let filtered = programs.filter(p => {
@@ -2674,16 +2837,32 @@ const MainApp = () => {
   const handleAdd = async (data) => {
     setIsSaving(true);
     try {
-      const newDoc = { 
-        ...data, 
-        date: dateStr,
-        completed: false,
-        createdAt: Date.now(),
-        addedBy: user.adminType || null,
-        published: false
-      };
-      runInBackground(addDoc(collection(db, 'programs'), newDoc), 'Could not save the entry');
+      const isRequest = !permissions.canAdd && permissions.canRequest;
+      if (!permissions.canAdd && !isRequest) return;
+      const newDoc = isRequest
+        ? {
+            ...data,
+            date: dateStr,
+            completed: false,
+            createdAt: Date.now(),
+            addedBy: null,
+            published: false,
+            tentative: true,
+            approvalStatus: 'pending',
+            requestedBy: user.name,
+            requestedByStaffId: user.staffId || null
+          }
+        : {
+            ...data,
+            date: dateStr,
+            completed: false,
+            createdAt: Date.now(),
+            addedBy: user.adminType || null,
+            published: false
+          };
+      runInBackground(addDoc(collection(db, 'programs'), newDoc), isRequest ? 'Could not send the request' : 'Could not save the entry');
       closeModal('#add', setIsAddOpen);
+      if (isRequest) showToast('Request sent. It will be added after an admin approves it.');
     } catch (e) {
       console.error(e);
     } finally {
@@ -2709,6 +2888,25 @@ const MainApp = () => {
     } catch (e) {
       console.error(e);
     }
+  };
+
+  // Any of the three admins can approve or reject a staff request.
+  const approveRequest = (program) => {
+    runInBackground(updateDoc(doc(db, 'programs', program.id), {
+      approvalStatus: 'approved',
+      addedBy: user.adminType || null,
+      approvedBy: user.adminType || null,
+      approvedAt: Date.now(),
+      tentative: true,
+      published: false
+    }), 'Could not approve');
+  };
+  const rejectRequest = (program) => {
+    runInBackground(updateDoc(doc(db, 'programs', program.id), {
+      approvalStatus: 'rejected',
+      rejectedBy: user.adminType || null,
+      rejectedAt: Date.now()
+    }), 'Could not reject');
   };
 
   const toggleTentative = async (program) => {
@@ -3032,6 +3230,9 @@ User said: "${transcript}"`
                   onOpenDate={(d) => { setActiveScreen('main'); setViewMode('schedule'); setCurrentDate(new Date(d + 'T00:00:00')); window.scrollTo(0, 0); }}
                 />
               )}
+              {permissions.canPublish && (
+                <RequestsButton onOpen={() => openModal('#requests', setIsRequestsOpen)} />
+              )}
               <button
                 onClick={() => openModal('#search', setIsSearchOpen)}
                 className="p-2 text-[#7a6b63] hover:text-[#3a2e26] hover:bg-[#eae6e1] rounded-lg transition-colors"
@@ -3154,7 +3355,7 @@ User said: "${transcript}"`
         )}
 
         {/* Floating Action Buttons */}
-        {permissions.canAdd && activeScreen !== 'notes' && (
+        {(permissions.canAdd || permissions.canRequest) && activeScreen !== 'notes' && (
           <div className="fixed bottom-28 sm:bottom-8 right-4 sm:right-auto sm:left-1/2 sm:-translate-x-1/2 z-40 print:hidden flex flex-col sm:flex-row gap-3">
             <div className="relative flex items-center justify-center">
               {isListening && (
@@ -3249,7 +3450,7 @@ User said: "${transcript}"`
         {/* Modals */}
         <Modal isOpen={isAddOpen} onClose={() => closeModal('#add', setIsAddOpen)} title={
           <div className="flex items-center gap-3">
-            <span>New Entry</span>
+            <span>{permissions.canAdd ? 'New Entry' : 'New Request'}</span>
             <span className="text-[13px] text-stone-500 font-medium px-2.5 py-1 bg-stone-100 rounded-lg">
               {currentDate.toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric', weekday: 'long' })}
             </span>
@@ -3320,6 +3521,19 @@ User said: "${transcript}"`
             </div>
           </div>
         </Modal>
+
+        {isRequestsOpen && (
+          <RequestsPanel
+            onClose={() => closeModal('#requests', setIsRequestsOpen)}
+            onApprove={approveRequest}
+            onReject={rejectRequest}
+          />
+        )}
+        {toast && (
+          <div className="fixed inset-x-0 bottom-32 sm:bottom-24 z-[150] flex justify-center px-4 pointer-events-none print:hidden">
+            <div className="max-w-sm bg-[#3a2e26] text-white text-sm rounded-2xl shadow-xl px-4 py-3 text-center">{toast}</div>
+          </div>
+        )}
 
         <GlobalSearchModal
           isOpen={isSearchOpen}
