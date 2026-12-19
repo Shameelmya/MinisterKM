@@ -108,6 +108,43 @@ const ADMIN_TYPES = {
 
 const getAdminLabel = (adminType) => ADMIN_TYPES[adminType]?.label || adminType;
 
+// Kerala's 14 districts and their 140 assembly constituencies (2008 delimitation, ECI order).
+const KERALA_CONSTITUENCIES = {
+  'Kasaragod': ['Manjeshwaram', 'Kasaragod', 'Udma', 'Kanhangad', 'Trikaripur'],
+  'Kannur': ['Payyannur', 'Kalliasseri', 'Taliparamba', 'Irikkur', 'Azhikode', 'Kannur', 'Dharmadam', 'Thalassery', 'Kuthuparamba', 'Mattannur', 'Peravoor'],
+  'Wayanad': ['Mananthavady', 'Sulthan Bathery', 'Kalpetta'],
+  'Kozhikode': ['Vadakara', 'Kuttiadi', 'Nadapuram', 'Koyilandy', 'Perambra', 'Balussery', 'Elathur', 'Kozhikode North', 'Kozhikode South', 'Beypore', 'Kunnamangalam', 'Koduvally', 'Thiruvambady'],
+  'Malappuram': ['Kondotty', 'Eranad', 'Nilambur', 'Wandoor', 'Manjeri', 'Perinthalmanna', 'Mankada', 'Malappuram', 'Vengara', 'Vallikkunnu', 'Tirurangadi', 'Tanur', 'Tirur', 'Kottakkal', 'Thavanur', 'Ponnani'],
+  'Palakkad': ['Thrithala', 'Pattambi', 'Shornur', 'Ottapalam', 'Kongad', 'Mannarkkad', 'Malampuzha', 'Palakkad', 'Tarur', 'Chittur', 'Nenmara', 'Alathur'],
+  'Thrissur': ['Chelakkara', 'Kunnamkulam', 'Guruvayur', 'Manalur', 'Wadakkanchery', 'Ollur', 'Thrissur', 'Nattika', 'Kaipamangalam', 'Irinjalakuda', 'Puthukkad', 'Chalakudy', 'Kodungallur'],
+  'Ernakulam': ['Perumbavoor', 'Angamaly', 'Aluva', 'Kalamassery', 'Paravur', 'Vypeen', 'Kochi', 'Thrippunithura', 'Ernakulam', 'Thrikkakara', 'Kunnathunad', 'Piravom', 'Muvattupuzha', 'Kothamangalam'],
+  'Idukki': ['Devikulam', 'Udumbanchola', 'Thodupuzha', 'Idukki', 'Peerumade'],
+  'Kottayam': ['Pala', 'Kaduthuruthy', 'Vaikom', 'Ettumanoor', 'Kottayam', 'Puthuppally', 'Changanassery', 'Kanjirappally', 'Poonjar'],
+  'Alappuzha': ['Aroor', 'Cherthala', 'Alappuzha', 'Ambalappuzha', 'Kuttanad', 'Haripad', 'Kayamkulam', 'Mavelikkara', 'Chengannur'],
+  'Pathanamthitta': ['Thiruvalla', 'Ranni', 'Aranmula', 'Konni', 'Adoor'],
+  'Kollam': ['Karunagappally', 'Chavara', 'Kunnathur', 'Kottarakkara', 'Pathanapuram', 'Punalur', 'Chadayamangalam', 'Kundara', 'Kollam', 'Eravipuram', 'Chathannoor'],
+  'Thiruvananthapuram': ['Varkala', 'Attingal', 'Chirayinkeezhu', 'Nedumangad', 'Vamanapuram', 'Kazhakkoottam', 'Vattiyoorkavu', 'Thiruvananthapuram', 'Nemom', 'Aruvikkara', 'Parassala', 'Kattakkada', 'Kovalam', 'Neyyattinkara'],
+};
+const KERALA_DISTRICTS = Object.keys(KERALA_CONSTITUENCIES);
+const OTHER_DISTRICT = 'Other';
+
+// Select with an inset chevron that never touches the box edge.
+const SelectBox = ({ value, onChange, children, disabled, className = '' }) => (
+  <div className={`relative ${className}`}>
+    <select
+      value={value}
+      onChange={onChange}
+      disabled={disabled}
+      className="w-full pl-3.5 pr-10 py-3 rounded-xl border border-stone-200 focus:border-[#4a3b32] focus:ring-1 focus:ring-[#4a3b32] outline-none bg-white appearance-none text-stone-700 text-sm disabled:bg-stone-50 disabled:text-stone-400"
+    >
+      {children}
+    </select>
+    <svg className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-stone-400" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+  </div>
+);
+
+const isTentative = (p) => p.tentative === true;
+
 // Entries created before the publish feature have no `published` field and stay visible.
 const isVisibleToViewers = (p) => p.published !== false;
 
@@ -409,6 +446,12 @@ const ProgramForm = ({ initialData, onSubmit, onCancel, isSaving }) => {
   const [locationLink, setLocationLink] = useState(initialData?.locationLink || '');
   const [link, setLink] = useState(initialData?.link || '');
   const [priority, setPriority] = useState(initialData?.priority || 'medium');
+  const [district, setDistrict] = useState(initialData?.district || '');
+  const [constituency, setConstituency] = useState(initialData?.constituency || '');
+  // New entries start tentative; editing keeps whatever the entry already is.
+  const isNewEntry = !initialData?.id;
+  const [tentative, setTentative] = useState(isNewEntry ? true : initialData?.tentative === true);
+  const constituencyOptions = KERALA_CONSTITUENCIES[district] || [];
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -430,7 +473,10 @@ const ProgramForm = ({ initialData, onSubmit, onCancel, isSaving }) => {
       contactNumber: contactNumber.trim(),
       locationLink: locationLink.trim(),
       link: entryMode === 'todo' ? link.trim() : null,
-      priority 
+      priority,
+      district: district || null,
+      constituency: district && district !== OTHER_DISTRICT ? (constituency || null) : null,
+      tentative: entryMode === 'schedule' ? tentative : false
     });
   };
 
@@ -536,6 +582,48 @@ const ProgramForm = ({ initialData, onSubmit, onCancel, isSaving }) => {
           />
         </div>
       </div>
+
+      <div>
+        <label className="block text-sm font-medium text-stone-700 mb-1.5">District &amp; Constituency <span className="text-stone-400 font-normal">(Optional)</span></label>
+        <div className="flex gap-2">
+          <SelectBox
+            className="flex-1 min-w-0"
+            value={district}
+            onChange={(e) => { setDistrict(e.target.value); setConstituency(''); }}
+          >
+            <option value="">District</option>
+            {KERALA_DISTRICTS.map(d => <option key={d} value={d}>{d}</option>)}
+            <option value={OTHER_DISTRICT}>Other</option>
+          </SelectBox>
+          {district && district !== OTHER_DISTRICT && (
+            <SelectBox
+              className="flex-1 min-w-0"
+              value={constituency}
+              onChange={(e) => setConstituency(e.target.value)}
+            >
+              <option value="">Constituency</option>
+              {constituencyOptions.map(c => <option key={c} value={c}>{c}</option>)}
+            </SelectBox>
+          )}
+        </div>
+      </div>
+
+      {entryMode === 'schedule' && (
+        <label className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-stone-200 cursor-pointer select-none">
+          <div>
+            <div className="text-sm font-medium text-stone-700">Tentative</div>
+            <div className="text-[11px] text-stone-400">Turn off once the programme is confirmed</div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setTentative(t => !t)}
+            className={`w-11 h-6 flex items-center rounded-full p-1 transition-colors flex-shrink-0 ${tentative ? 'bg-amber-500' : 'bg-stone-300'}`}
+            aria-pressed={tentative}
+          >
+            <span className={`bg-white w-4 h-4 rounded-full shadow-sm transform transition-transform ${tentative ? 'translate-x-5' : 'translate-x-0'}`}></span>
+          </button>
+        </label>
+      )}
 
       <div>
         <label className="block text-sm font-medium text-stone-700 mb-1.5">C/o (Person Name) <span className="text-stone-400 font-normal">(Optional)</span></label>
@@ -1075,8 +1163,10 @@ const PrintModal = ({ isOpen, onClose, onPrint, viewMode, currentDate, programsC
 };
 
 const ProgramCard = ({ program }) => {
-  const { permissions, deleteProgram, toggleCompletion, setEditProgram, togglePublish } = useContext(AppContext);
+  const { permissions, deleteProgram, toggleCompletion, setEditProgram, togglePublish, toggleTentative } = useContext(AppContext);
   const isUnpublished = program.published === false;
+  const tentative = isTentative(program);
+  const placeLabel = [program.constituency, program.district].filter(Boolean).join(', ');
   const [isUpdating, setIsUpdating] = useState(false);
   const [showOptions, setShowOptions] = useState(false);
   const timerRef = useRef(null);
@@ -1137,15 +1227,17 @@ const ProgramCard = ({ program }) => {
       onPointerCancel={handlePointerUp}
       style={{ WebkitTouchCallout: 'none', userSelect: 'none' }}
       className={`group bg-white rounded-2xl shadow-sm border transition-all duration-300 flex items-stretch relative overflow-hidden ${
-        program.completed 
-          ? 'border-stone-100 bg-stone-50/50' 
-          : 'border-stone-200 hover:shadow-md hover:border-stone-300'
+        program.completed
+          ? 'border-stone-100 bg-stone-50/50'
+          : tentative
+            ? '!bg-[#f7f5f2] border-dashed border-stone-300 shadow-none'
+            : 'border-stone-200 hover:shadow-md hover:border-stone-300'
       }`}
     >
       
       {/* Priority Indicator background over the time area */}
       {permissions.canViewPriority && (
-        <div className={`absolute left-0 top-0 bottom-0 w-[74px] sm:w-[88px] transition-colors ${
+        <div className={`absolute left-0 top-0 bottom-0 w-[74px] sm:w-[88px] transition-colors ${tentative && !program.completed ? 'opacity-60 ' : ''}${
           program.completed ? 'bg-stone-200/50' :
           priorityName === 'high' ? 'bg-[#c24141]' :
           priorityName === 'medium' ? 'bg-[#d97706]' : 'bg-[#208f5a]'
@@ -1175,6 +1267,9 @@ const ProgramCard = ({ program }) => {
       {/* Main Content */}
       <div className="flex-1 min-w-0 py-4 sm:py-5 pl-3 pr-2 sm:pl-4 sm:pr-4 relative z-10 flex flex-col justify-center">
         
+        {tentative && !program.completed && (
+          <span className="self-start mb-1 text-[9px] font-semibold uppercase tracking-wider text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-1.5 py-[1px] leading-tight">Tentative</span>
+        )}
         <p className={`text-base sm:text-[17px] font-medium leading-snug whitespace-pre-wrap break-words ${
           program.completed ? 'text-stone-500 line-through decoration-stone-300' : 'text-stone-900'
         }`}>
@@ -1220,10 +1315,17 @@ const ProgramCard = ({ program }) => {
           </div>
         )}
 
+        {placeLabel && (
+          <div className="mt-1.5 flex items-center text-[10px] text-stone-400 leading-none">
+            <IconMapPin size={10} className="mr-1 flex-shrink-0" />
+            <span className="truncate">{placeLabel}</span>
+          </div>
+        )}
+
         {(program.addedBy || (permissions.canPublish && isUnpublished)) && (
           <div className="mt-1.5 flex items-center gap-1.5 leading-none">
             {permissions.canPublish && isUnpublished && (
-              <span className="text-[8px] font-semibold uppercase tracking-wider text-amber-700 bg-amber-50 border border-amber-200 rounded px-1 py-[1px]">Not published</span>
+              <span className="text-[8px] font-semibold uppercase tracking-wider text-stone-500 bg-stone-100 border border-stone-200 rounded px-1 py-[1px]">Not published</span>
             )}
             {program.addedBy && (
               <span className="text-[9px] font-light text-stone-400 tracking-wide">Added by {getAdminLabel(program.addedBy)}</span>
@@ -1256,6 +1358,15 @@ const ProgramCard = ({ program }) => {
                     aria-label={isUnpublished ? 'Publish' : 'Unpublish'}
                   >
                     {isUnpublished ? 'Publish' : 'Unpublish'}
+                  </button>
+                )}
+                {permissions.canEdit && !isTodo && (
+                  <button
+                    onClick={(e) => { e.stopPropagation(); toggleTentative(program); setShowOptions(false); }}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-full transition-colors whitespace-nowrap ${tentative ? 'bg-[#4a3b32] text-white hover:bg-[#3a2e26]' : 'text-amber-700 hover:bg-amber-50'}`}
+                    aria-label={tentative ? 'Confirm' : 'Mark tentative'}
+                  >
+                    {tentative ? 'Confirm' : 'Tentative'}
                   </button>
                 )}
                 {permissions.canEdit && (
@@ -1321,6 +1432,175 @@ const ProgramCard = ({ program }) => {
             )
           )}
         </div>
+      </div>
+    </div>
+  );
+};
+
+const IconSearch = ({ size = 20, className = "" }) => (
+  <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+);
+
+// Search every programme across all dates, filter by district / constituency, and export the ticked ones.
+const GlobalSearchModal = ({ isOpen, onClose, onOpenDate, onPrint, isViewer }) => {
+  const [allPrograms, setAllPrograms] = useState([]);
+  const [isLoading, setIsLoading] = useState(false);
+  const [text, setText] = useState('');
+  const [district, setDistrict] = useState('');
+  const [constituency, setConstituency] = useState('');
+  const [excluded, setExcluded] = useState(new Set());
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setIsLoading(true);
+    getDocs(collection(db, 'programs')).then(snap => {
+      setAllPrograms(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+    }).catch(err => {
+      console.error('Search load error:', err);
+    }).finally(() => setIsLoading(false));
+  }, [isOpen]);
+
+  useEffect(() => { setExcluded(new Set()); }, [text, district, constituency]);
+
+  const hasFilter = text.trim() !== '' || district !== '';
+
+  const results = useMemo(() => {
+    if (!hasFilter) return [];
+    const q = text.trim().toLowerCase();
+    return allPrograms.filter(p => {
+      if (isViewer && (!isVisibleToViewers(p) || p.type === 'todo')) return false;
+      if (district && p.district !== district) return false;
+      if (constituency && p.constituency !== constituency) return false;
+      if (q) {
+        const hay = [p.eventName, p.coName, p.contactNumber, p.district, p.constituency].filter(Boolean).join(' ').toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    }).sort((a, b) => (b.date || '').localeCompare(a.date || '') || (a.time || '').localeCompare(b.time || ''));
+  }, [allPrograms, text, district, constituency, hasFilter, isViewer]);
+
+  const selected = results.filter(p => !excluded.has(p.id));
+  const toggle = (id) => setExcluded(prev => {
+    const next = new Set(prev);
+    next.has(id) ? next.delete(id) : next.add(id);
+    return next;
+  });
+  const allSelected = results.length > 0 && excluded.size === 0;
+
+  const handlePrint = () => {
+    if (selected.length === 0) return;
+    const grouped = {};
+    selected.forEach(p => { (grouped[p.date] = grouped[p.date] || []).push(p); });
+    const sortedDates = Object.keys(grouped).sort();
+    sortedDates.forEach(d => grouped[d].sort((a, b) => (a.time || '').localeCompare(b.time || '')));
+    const place = constituency ? `${constituency} Constituency` : district ? (district === OTHER_DISTRICT ? 'Other districts' : `${district} District`) : '';
+    onPrint({
+      groupedPrograms: grouped,
+      inChargeByDate: {},
+      sortedDates,
+      viewMode: 'schedule',
+      subtitle: place,
+      fileLabel: (constituency || district || 'Search').replace(/\s+/g, '_')
+    });
+  };
+
+  if (!isOpen) return null;
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/30 flex items-start sm:items-center justify-center sm:p-4" onClick={onClose}>
+      <div className="w-full h-full sm:h-auto sm:max-h-[85vh] sm:max-w-xl bg-white sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden" onClick={(e) => e.stopPropagation()}>
+        <div className="p-4 border-b border-stone-100 space-y-3 flex-shrink-0" style={{ paddingTop: 'max(1rem, env(safe-area-inset-top))' }}>
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1">
+              <IconSearch size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-stone-400" />
+              <input
+                type="search"
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                placeholder="Search programmes, people, places..."
+                className="w-full pl-10 pr-4 py-3 rounded-xl border border-stone-200 focus:border-[#4a3b32] focus:ring-1 focus:ring-[#4a3b32] outline-none text-sm"
+                autoFocus
+              />
+            </div>
+            <button onClick={onClose} className="p-2.5 text-stone-400 hover:text-stone-700 hover:bg-stone-100 rounded-full flex-shrink-0" aria-label="Close">
+              <IconX size={20} />
+            </button>
+          </div>
+          <div className="flex gap-2">
+            <SelectBox className="flex-1 min-w-0" value={district} onChange={(e) => { setDistrict(e.target.value); setConstituency(''); }}>
+              <option value="">All districts</option>
+              {KERALA_DISTRICTS.map(d => <option key={d} value={d}>{d}</option>)}
+              <option value={OTHER_DISTRICT}>Other</option>
+            </SelectBox>
+            <SelectBox className="flex-1 min-w-0" value={constituency} onChange={(e) => setConstituency(e.target.value)} disabled={!district || district === OTHER_DISTRICT}>
+              <option value="">All constituencies</option>
+              {(KERALA_CONSTITUENCIES[district] || []).map(c => <option key={c} value={c}>{c}</option>)}
+            </SelectBox>
+          </div>
+        </div>
+
+        {hasFilter && results.length > 0 && (
+          <div className="px-4 py-2 flex items-center justify-between border-b border-stone-100 bg-stone-50/60 flex-shrink-0">
+            <button
+              onClick={() => setExcluded(allSelected ? new Set(results.map(p => p.id)) : new Set())}
+              className="text-xs font-medium text-[#4a3b32]"
+            >
+              {allSelected ? 'Unselect all' : 'Select all'}
+            </button>
+            <span className="text-xs text-stone-500">{selected.length} of {results.length} selected</span>
+          </div>
+        )}
+
+        <div className="flex-1 overflow-y-auto">
+          {isLoading ? (
+            <div className="flex justify-center py-12">
+              <div className="w-8 h-8 border-4 border-stone-200 border-t-[#4a3b32] rounded-full animate-spin"></div>
+            </div>
+          ) : !hasFilter ? (
+            <p className="p-8 text-center text-sm text-stone-400">Type a word, or choose a district or constituency.</p>
+          ) : results.length === 0 ? (
+            <p className="p-8 text-center text-sm text-stone-400">No programmes found.</p>
+          ) : (
+            <div className="divide-y divide-stone-100">
+              {results.map(p => {
+                const checked = !excluded.has(p.id);
+                const place = [p.constituency, p.district].filter(Boolean).join(', ');
+                return (
+                  <div key={p.id} className="flex items-start gap-3 px-4 py-3 hover:bg-stone-50">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggle(p.id)}
+                      className="mt-1 w-4 h-4 rounded border-stone-300 text-[#4a3b32] focus:ring-[#4a3b32] flex-shrink-0 cursor-pointer"
+                    />
+                    <button onClick={() => { onClose(); onOpenDate(p.date); }} className="flex-1 min-w-0 text-left">
+                      <p className="text-sm font-medium text-stone-900 leading-snug break-words line-clamp-2">{p.eventName}</p>
+                      <p className="text-xs text-[#4a3b32] mt-1 font-medium">
+                        {new Date(p.date + 'T00:00:00').toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}
+                        {p.time && p.type !== 'todo' && <span> · {formatTime12(p.time)}</span>}
+                        {p.type === 'todo' && <span className="text-stone-400"> · To-Do</span>}
+                        {isTentative(p) && <span className="text-amber-700"> · Tentative</span>}
+                      </p>
+                      {place && <p className="text-[10px] text-stone-400 mt-0.5">{place}</p>}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {hasFilter && results.length > 0 && (
+          <div className="p-4 border-t border-stone-100 flex-shrink-0">
+            <button
+              onClick={handlePrint}
+              disabled={selected.length === 0}
+              className="w-full py-3 bg-[#4a3b32] text-white rounded-xl font-medium hover:bg-[#3a2e26] transition-colors disabled:opacity-50 flex items-center justify-center gap-2"
+            >
+              <IconPrinter size={18} /> Export {selected.length} to PDF
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -1838,6 +2118,7 @@ const MainApp = () => {
   const [isExporting, setIsExporting] = useState(false);
   
   const [isInChargeOpen, setIsInChargeOpen] = useState(false);
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
 
   const recognitionRef = useRef(null);
   const transcriptRef = useRef('');
@@ -1858,10 +2139,11 @@ const MainApp = () => {
       if (hash !== '#incharge' && isInChargeOpen) setIsInChargeOpen(false);
       if (hash !== '#settings' && isSettingsOpen) setIsSettingsOpen(false);
       if (hash !== '#logout' && isLogoutConfirmOpen) setIsLogoutConfirmOpen(false);
+      if (hash !== '#search' && isSearchOpen) setIsSearchOpen(false);
     };
     window.addEventListener('hashchange', handleHashChange);
     return () => window.removeEventListener('hashchange', handleHashChange);
-  }, [isAddOpen, editProgram, isCalendarOpen, isPrintOpen, isInChargeOpen, isSettingsOpen, isLogoutConfirmOpen]);
+  }, [isAddOpen, editProgram, isCalendarOpen, isPrintOpen, isInChargeOpen, isSettingsOpen, isLogoutConfirmOpen, isSearchOpen]);
 
   const openModal = (hash, setter, value = true) => {
     setter(value);
@@ -2024,6 +2306,15 @@ const MainApp = () => {
     }
   };
 
+  const toggleTentative = async (program) => {
+    try {
+      await updateDoc(doc(db, 'programs', program.id), { tentative: !isTentative(program) });
+    } catch (e) {
+      console.error(e);
+      alert('Could not update: ' + e.message);
+    }
+  };
+
   // Any of the three admins can publish (or unpublish) any entry.
   const togglePublish = async (program) => {
     try {
@@ -2059,7 +2350,7 @@ const MainApp = () => {
         
         const opt = {
           margin:       15,
-          filename:     `KM_Shaji_${config.viewMode === 'todo' ? 'ToDo' : 'Schedule'}_${dateStr}.pdf`,
+          filename:     config.fileLabel ? `KM_Shaji_${config.fileLabel}_Programmes.pdf` : `KM_Shaji_${config.viewMode === 'todo' ? 'ToDo' : 'Schedule'}_${dateStr}.pdf`,
           image:        { type: 'jpeg', quality: 1 },
           html2canvas:  { scale: 2, useCORS: true, logging: false },
           jsPDF:        { unit: 'mm', format: 'a4', orientation: 'portrait' },
@@ -2228,7 +2519,7 @@ User said: "${transcript}"`
   };
 
   const contextValue = {
-    programs, permissions, deleteProgram, toggleCompletion, setEditProgram, togglePublish
+    programs, permissions, deleteProgram, toggleCompletion, setEditProgram, togglePublish, toggleTentative
   };
 
   return (
@@ -2312,6 +2603,13 @@ User said: "${transcript}"`
                 />
               )}
               <button
+                onClick={() => openModal('#search', setIsSearchOpen)}
+                className="p-2 text-[#7a6b63] hover:text-[#3a2e26] hover:bg-[#eae6e1] rounded-lg transition-colors"
+                title="Search"
+              >
+                <IconSearch size={18} />
+              </button>
+              <button
                 onClick={() => fetchPrograms(dateStr, true)}
                 className={`p-2 text-[#7a6b63] hover:text-[#3a2e26] hover:bg-[#eae6e1] rounded-lg transition-all ${isRefreshing ? 'animate-spin text-[#4a3b32]' : ''}`}
                 title="Refresh Data"
@@ -2340,7 +2638,7 @@ User said: "${transcript}"`
               )}
               <button 
                 onClick={() => openModal('#logout', setIsLogoutConfirmOpen)}
-                className="p-2 text-[#7a6b63] hover:text-[#3a2e26] hover:bg-[#eae6e1] rounded-lg transition-colors"
+                className="hidden sm:block p-2 text-[#7a6b63] hover:text-[#3a2e26] hover:bg-[#eae6e1] rounded-lg transition-colors"
                 title="Logout"
               >
                 <IconLogOut size={18} />
@@ -2388,9 +2686,28 @@ User said: "${transcript}"`
                 <div className="w-8 h-8 border-4 border-stone-200 border-t-[#4a3b32] rounded-full animate-spin"></div>
               </div>
             ) : displayPrograms.length > 0 ? (
-              displayPrograms.map((program) => (
-                <ProgramCard key={program.id} program={program} />
-              ))
+              (() => {
+                // Confirmed programmes on top; tentative ones below a divider.
+                const confirmed = displayPrograms.filter(p => !isTentative(p));
+                const tentativeList = displayPrograms.filter(p => isTentative(p));
+                return (
+                  <>
+                    {confirmed.map((program) => (
+                      <ProgramCard key={program.id} program={program} />
+                    ))}
+                    {tentativeList.length > 0 && (
+                      <div className="flex items-center gap-3 pt-3 pb-1">
+                        <div className="flex-1 h-px bg-stone-300" />
+                        <span className="text-[10px] font-semibold uppercase tracking-widest text-stone-400">Tentative · {tentativeList.length}</span>
+                        <div className="flex-1 h-px bg-stone-300" />
+                      </div>
+                    )}
+                    {tentativeList.map((program) => (
+                      <ProgramCard key={program.id} program={program} />
+                    ))}
+                  </>
+                );
+              })()
             ) : (
               <div className="flex flex-col items-center justify-center pt-16 pb-8 text-center animate-in fade-in duration-500">
                 <div className="w-20 h-20 bg-stone-200/50 rounded-full flex items-center justify-center mb-4 text-stone-400">
@@ -2574,6 +2891,14 @@ User said: "${transcript}"`
           </div>
         </Modal>
 
+        <GlobalSearchModal
+          isOpen={isSearchOpen}
+          onClose={() => closeModal('#search', setIsSearchOpen)}
+          isViewer={!permissions.canPublish}
+          onOpenDate={(d) => { setActiveScreen('main'); setViewMode('schedule'); setCurrentDate(new Date(d + 'T00:00:00')); window.scrollTo(0, 0); }}
+          onPrint={handlePdfExport}
+        />
+
         <SettingsModal isOpen={isSettingsOpen} onClose={() => closeModal('#settings', setIsSettingsOpen)} />
 
         {/* PDF EXPORT CONTENT - HIDDEN BEHIND APP */}
@@ -2586,6 +2911,9 @@ User said: "${transcript}"`
               <h3 className="text-lg font-bold text-stone-900">
                 {printConfig.viewMode === 'todo' ? 'To-Do List' : 'Programme Schedule'}
               </h3>
+              {printConfig.subtitle && (
+                <p className="text-sm font-medium text-stone-600 mt-1">{printConfig.subtitle}</p>
+              )}
             </div>
 
             {/* Iterate over selected dates */}
@@ -2727,6 +3055,106 @@ User said: "${transcript}"`
   );
 };
 
+const UPDATE_ATTEMPT_KEY = 'shaji_updateAttempt';
+
+// Shows "New update available" when a newer build is live (home-screen apps on iPhone
+// don't reload on their own). Update refreshes the service worker and reloads.
+const UpdateBanner = () => {
+  const [newVersion, setNewVersion] = useState(null);
+  const [isUpdating, setIsUpdating] = useState(false);
+
+  useEffect(() => {
+    if (typeof __APP_VERSION__ === 'undefined') return;
+
+    const hardReset = async () => {
+      try {
+        const regs = await navigator.serviceWorker?.getRegistrations?.() || [];
+        await Promise.all(regs.map(r => r.unregister()));
+        if (window.caches) {
+          const keys = await caches.keys();
+          await Promise.all(keys.map(k => caches.delete(k)));
+        }
+      } catch (e) { console.error(e); }
+      window.location.reload();
+    };
+
+    const check = async () => {
+      try {
+        const res = await fetch(`/version.json?t=${Date.now()}`, { cache: 'no-store' });
+        if (!res.ok) return;
+        const { version } = await res.json();
+        if (!version || version === __APP_VERSION__) {
+          localStorage.removeItem(UPDATE_ATTEMPT_KEY);
+          setNewVersion(null);
+          return;
+        }
+        // We already tried a normal update for this version and are still on the old one.
+        if (localStorage.getItem(UPDATE_ATTEMPT_KEY) === `soft:${version}`) {
+          localStorage.setItem(UPDATE_ATTEMPT_KEY, `hard:${version}`);
+          hardReset();
+          return;
+        }
+        setNewVersion(version);
+      } catch (e) {
+        // offline: ignore
+      }
+    };
+
+    check();
+    const onVisible = () => { if (document.visibilityState === 'visible') check(); };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', check);
+    const interval = setInterval(check, 5 * 60 * 1000);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', check);
+      clearInterval(interval);
+    };
+  }, []);
+
+  const handleUpdate = async () => {
+    setIsUpdating(true);
+    try { localStorage.setItem(UPDATE_ATTEMPT_KEY, `soft:${newVersion}`); } catch (e) {}
+    try {
+      const reg = await navigator.serviceWorker?.getRegistration?.();
+      if (reg) {
+        await reg.update();
+        const sw = reg.installing || reg.waiting;
+        if (sw) {
+          sw.postMessage({ type: 'SKIP_WAITING' });
+          await new Promise(resolve => {
+            const done = setTimeout(resolve, 8000);
+            sw.addEventListener('statechange', () => {
+              if (sw.state === 'activated') { clearTimeout(done); resolve(); }
+            });
+          });
+        }
+      }
+    } catch (e) {
+      console.error(e);
+    }
+    window.location.reload();
+  };
+
+  if (!newVersion) return null;
+
+  return (
+    <div className="fixed top-0 inset-x-0 z-[100] print:hidden" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
+      <div className="mx-auto max-w-md m-2 flex items-center justify-between gap-3 bg-[#4a3b32] text-white rounded-2xl shadow-xl px-4 py-2.5">
+        <span className="text-sm font-medium">New update available</span>
+        <button
+          onClick={handleUpdate}
+          disabled={isUpdating}
+          className="px-4 py-1.5 bg-white text-[#4a3b32] text-sm font-semibold rounded-full disabled:opacity-70 flex items-center gap-2"
+        >
+          {isUpdating && <span className="w-3.5 h-3.5 border-2 border-[#4a3b32]/30 border-t-[#4a3b32] rounded-full animate-spin" />}
+          {isUpdating ? 'Updating' : 'Update'}
+        </button>
+      </div>
+    </div>
+  );
+};
+
 export default function App() {
   const [user, setUser] = useState(() => {
     try {
@@ -2787,6 +3215,7 @@ export default function App() {
           .page-break-inside-avoid { page-break-inside: avoid; }
         }
       `}</style>
+      <UpdateBanner />
       <AuthContext.Provider value={{ user, login, logout }}>
         {user ? <MainApp /> : <LoginCover />}
       </AuthContext.Provider>
