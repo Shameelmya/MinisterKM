@@ -1437,6 +1437,68 @@ const ProgramCard = ({ program }) => {
   );
 };
 
+// Shown after a PDF is built on a phone. The buttons are real taps, so iOS opens
+// the share sheet / PDF viewer in front of the app instead of behind it.
+const PdfReadySheet = ({ pdf, onClose }) => {
+  const [busy, setBusy] = useState(false);
+  const file = useMemo(() => {
+    try { return new File([pdf.blob], pdf.filename, { type: 'application/pdf' }); } catch (e) { return null; }
+  }, [pdf]);
+  const url = useMemo(() => URL.createObjectURL(pdf.blob), [pdf]);
+  useEffect(() => () => URL.revokeObjectURL(url), [url]);
+
+  const canShareFile = !!(file && navigator.canShare && navigator.canShare({ files: [file] }));
+
+  const handleOpen = () => {
+    const a = document.createElement('a');
+    a.href = url;
+    a.target = '_blank';
+    a.rel = 'noopener';
+    a.download = pdf.filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  const handleShare = async () => {
+    setBusy(true);
+    try {
+      await navigator.share({ files: [file], title: pdf.filename });
+      onClose();
+    } catch (e) {
+      // AbortError = the person closed the sheet; keep this box open so they can try again.
+      if (e && e.name !== 'AbortError') handleOpen();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[200] bg-black/40 flex items-end sm:items-center justify-center p-4 print:hidden" onClick={onClose}>
+      <div className="w-full max-w-sm bg-white rounded-3xl shadow-2xl p-6 text-center animate-in fade-in slide-in-from-bottom-4 duration-300" style={{ marginBottom: 'env(safe-area-inset-bottom)' }} onClick={(e) => e.stopPropagation()}>
+        <div className="w-14 h-14 bg-[#eae6e1] rounded-full flex items-center justify-center mx-auto mb-3 text-[#4a3b32]">
+          <IconPrinter size={26} />
+        </div>
+        <h3 className="text-lg font-semibold text-[#3a2e26]">PDF ready</h3>
+        <p className="text-xs text-stone-500 mt-1 mb-5 break-all">{pdf.filename}</p>
+        <div className="space-y-2">
+          {canShareFile && (
+            <button onClick={handleShare} disabled={busy} className="w-full py-3.5 bg-[#4a3b32] text-white rounded-xl font-semibold hover:bg-[#3a2e26] transition-colors disabled:opacity-60">
+              Share / Save PDF
+            </button>
+          )}
+          <button onClick={handleOpen} className={`w-full py-3.5 rounded-xl font-semibold transition-colors ${canShareFile ? 'bg-[#eae6e1] text-[#4a3b32] hover:bg-[#dcd7d1]' : 'bg-[#4a3b32] text-white hover:bg-[#3a2e26]'}`}>
+            Open PDF
+          </button>
+          <button onClick={onClose} className="w-full py-2.5 text-sm text-stone-500 hover:text-stone-800">
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 const IconSearch = ({ size = 20, className = "" }) => (
   <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
 );
@@ -2116,6 +2178,7 @@ const MainApp = () => {
   const [isProcessingVoice, setIsProcessingVoice] = useState(false);
   const [voicePrefill, setVoicePrefill] = useState(null);
   const [isExporting, setIsExporting] = useState(false);
+  const [pdfReady, setPdfReady] = useState(null);
   
   const [isInChargeOpen, setIsInChargeOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
@@ -2357,9 +2420,19 @@ const MainApp = () => {
           enableLinks:  true
         };
         
-        await html2pdf().from(element).set(opt).save();
+        // Phones (iPhone especially) open a download that wasn't started by a tap behind the app.
+        // So on phones we build the file first and let the person tap Share / Open in a sheet on top.
+        const isPhone = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ||
+          (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+        if (isPhone) {
+          const blob = await html2pdf().from(element).set(opt).outputPdf('blob');
+          setPdfReady({ blob: new Blob([blob], { type: 'application/pdf' }), filename: opt.filename });
+        } else {
+          await html2pdf().from(element).set(opt).save();
+        }
       } catch (err) {
         console.error("PDF Export failed:", err);
+        alert('PDF export failed. Please try again.');
       } finally {
         setIsExporting(false);
       }
@@ -2898,6 +2971,16 @@ User said: "${transcript}"`
           onOpenDate={(d) => { setActiveScreen('main'); setViewMode('schedule'); setCurrentDate(new Date(d + 'T00:00:00')); window.scrollTo(0, 0); }}
           onPrint={handlePdfExport}
         />
+
+        {isExporting && (
+          <div className="fixed inset-0 z-[190] bg-black/30 flex items-center justify-center print:hidden">
+            <div className="bg-white rounded-2xl shadow-xl px-6 py-4 flex items-center gap-3">
+              <div className="w-5 h-5 border-2 border-stone-200 border-t-[#4a3b32] rounded-full animate-spin" />
+              <span className="text-sm font-medium text-[#3a2e26]">Preparing PDF…</span>
+            </div>
+          </div>
+        )}
+        {pdfReady && <PdfReadySheet pdf={pdfReady} onClose={() => setPdfReady(null)} />}
 
         <SettingsModal isOpen={isSettingsOpen} onClose={() => closeModal('#settings', setIsSettingsOpen)} />
 
