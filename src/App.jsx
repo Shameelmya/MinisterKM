@@ -1,6 +1,6 @@
 import React, { useState, useEffect, createContext, useContext, useMemo, useRef } from 'react';
 import { initializeApp } from 'firebase/app';
-import { getFirestore, initializeFirestore, persistentLocalCache, collection, addDoc, updateDoc, deleteDoc, doc, query, where, getDocs, onSnapshot, getDoc, setDoc } from 'firebase/firestore';
+import { getFirestore, initializeFirestore, persistentLocalCache, collection, addDoc, updateDoc, deleteDoc, doc, query, where, getDocs, onSnapshot, getDoc, setDoc, orderBy, limit } from 'firebase/firestore';
 import NotesApp from './NotesApp';
 
 const getLocalDateString = (date) => {
@@ -99,7 +99,27 @@ const ROLES = {
   PS_VIEW: 'ps_view'
 };
 
+// The three admin accounts. Each has its own password.
+const ADMIN_TYPES = {
+  minister: { label: 'Minister', password: 'shaji@123' },
+  ps: { label: 'PS', fullLabel: 'Private Secretary', password: 'PS@123' },
+  pa: { label: 'PA', password: 'PA@123' },
+};
+
+const getAdminLabel = (adminType) => ADMIN_TYPES[adminType]?.label || adminType;
+
+// Entries created before the publish feature have no `published` field and stay visible.
+const isVisibleToViewers = (p) => p.published !== false;
+
+const formatTime12 = (time) => {
+  if (!time) return '';
+  const [h, m] = time.split(':');
+  const hour = parseInt(h, 10);
+  return `${hour % 12 || 12}:${m} ${hour >= 12 ? 'PM' : 'AM'}`;
+};
+
 const getPermissions = (role) => ({
+  canPublish: role === ROLES.PS_EDIT,
   canAdd: role === ROLES.PS_EDIT,
   canEdit: role === ROLES.PS_EDIT,
   canDelete: role === ROLES.PS_EDIT,
@@ -123,12 +143,14 @@ const LoginCover = () => {
   const [staffList, setStaffList] = useState([]);
   const [loadingStaff, setLoadingStaff] = useState(false);
   const [selectedStaff, setSelectedStaff] = useState(null);
+  const [selectedAdmin, setSelectedAdmin] = useState(null);
 
   useEffect(() => {
     const handleHashChange = () => {
       if (window.location.hash !== '#login' && selectedRole) {
         setSelectedRole(null);
         setSelectedStaff(null);
+        setSelectedAdmin(null);
         setError('');
         setPassword('');
       }
@@ -162,14 +184,18 @@ const LoginCover = () => {
     setError('');
     
     let isValid = false;
-    if (selectedRole === ROLES.PS_EDIT) {
-      if (password === 'shaji@123') isValid = true;
+    if (selectedRole === ROLES.PS_EDIT && selectedAdmin) {
+      if (password === ADMIN_TYPES[selectedAdmin].password) isValid = true;
     } else if (selectedRole === ROLES.PS_VIEW && selectedStaff) {
       if (password === selectedStaff.password) isValid = true;
     }
 
     if (isValid) {
-      login(selectedRole, selectedStaff ? selectedStaff.name : 'Admin', selectedRole === ROLES.PS_EDIT && rememberMe);
+      if (selectedRole === ROLES.PS_EDIT) {
+        login(selectedRole, getAdminLabel(selectedAdmin), rememberMe, selectedAdmin);
+      } else {
+        login(selectedRole, selectedStaff.name, false);
+      }
     } else {
       setError('Incorrect password');
     }
@@ -211,6 +237,35 @@ const LoginCover = () => {
                 >
                   View Only
                 </button>
+              </div>
+            </div>
+          ) : selectedRole === ROLES.PS_EDIT && !selectedAdmin ? (
+            <div className="animate-in fade-in slide-in-from-right-4 duration-300">
+              <div className="flex items-center text-sm font-medium text-stone-500 mb-4">
+                <button type="button" onClick={() => window.history.back()} className="flex items-center hover:text-stone-800 transition-colors">
+                  <IconChevronLeft size={16} className="mr-1" /> Back
+                </button>
+                <span className="mx-auto bg-stone-100 px-3 py-1 rounded-full text-stone-700 text-xs">Select Admin</span>
+              </div>
+              <div className="space-y-2">
+                {Object.entries(ADMIN_TYPES).map(([key, info]) => (
+                  <button
+                    key={key}
+                    onClick={() => { setSelectedAdmin(key); setPassword(''); setError(''); }}
+                    className="w-full text-left px-4 py-3 bg-stone-50 hover:bg-stone-100 rounded-xl border border-stone-200 font-medium text-stone-700 transition-colors flex items-center justify-between"
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="w-8 h-8 rounded-full bg-[#4a3b32] text-white flex items-center justify-center font-bold text-xs">
+                        {info.label.charAt(0)}
+                      </div>
+                      <div className="leading-tight">
+                        <div>{info.label}</div>
+                        {info.fullLabel && <div className="text-[11px] text-stone-400 font-normal">{info.fullLabel}</div>}
+                      </div>
+                    </div>
+                    <IconChevronRight size={16} className="text-stone-400" />
+                  </button>
+                ))}
               </div>
             </div>
           ) : selectedRole === ROLES.PS_VIEW && !selectedStaff ? (
@@ -255,13 +310,13 @@ const LoginCover = () => {
               <div className="flex items-center text-sm font-medium text-stone-500 mb-2">
                 <button 
                   type="button" 
-                  onClick={() => selectedRole === ROLES.PS_VIEW ? setSelectedStaff(null) : window.history.back()}
+                  onClick={() => { setPassword(''); setError(''); selectedRole === ROLES.PS_VIEW ? setSelectedStaff(null) : setSelectedAdmin(null); }}
                   className="flex items-center hover:text-stone-800 transition-colors"
                 >
                   <IconChevronLeft size={16} className="mr-1" /> Back
                 </button>
                 <span className="mx-auto bg-stone-100 px-3 py-1 rounded-full text-stone-700 text-xs">
-                  {selectedStaff ? selectedStaff.name : roleLabels[selectedRole]}
+                  {selectedStaff ? selectedStaff.name : selectedAdmin ? `Admin · ${getAdminLabel(selectedAdmin)}` : roleLabels[selectedRole]}
                 </span>
               </div>
               
@@ -570,6 +625,8 @@ const ProgramForm = ({ initialData, onSubmit, onCancel, isSaving }) => {
 };
 
 const CalendarModal = ({ isOpen, onClose, selectedDate, onSelectDate }) => {
+  const { user } = useContext(AuthContext);
+  const isViewer = user?.role !== ROLES.PS_EDIT;
   const [viewDate, setViewDate] = useState(new Date(selectedDate));
   const [showPicker, setShowPicker] = useState(false);
   const [monthCounts, setMonthCounts] = useState({});
@@ -601,7 +658,7 @@ const CalendarModal = ({ isOpen, onClose, selectedDate, onSelectDate }) => {
           const counts = {};
           snapshot.forEach(doc => {
             const data = doc.data();
-            if (data.type !== 'todo') {
+            if (data.type !== 'todo' && (!isViewer || isVisibleToViewers(data))) {
               counts[data.date] = (counts[data.date] || 0) + 1;
             }
           });
@@ -737,6 +794,8 @@ const CalendarModal = ({ isOpen, onClose, selectedDate, onSelectDate }) => {
 };
 
 const PrintModal = ({ isOpen, onClose, onPrint, viewMode, currentDate, programsCache, inChargeCache }) => {
+  const { user } = useContext(AuthContext);
+  const isViewer = user?.role !== ROLES.PS_EDIT;
   const [step, setStep] = useState('mode'); // 'mode', 'dates', 'programs'
   const [selectedDates, setSelectedDates] = useState([]);
   const [viewDate, setViewDate] = useState(new Date());
@@ -801,6 +860,7 @@ const PrintModal = ({ isOpen, onClose, onPrint, viewMode, currentDate, programsC
         }
         
         const relevant = progs.filter(p => {
+          if (isViewer && !isVisibleToViewers(p)) return false;
           if (viewMode === 'schedule') return !p.type || p.type === 'schedule';
           return p.type === 'todo';
         }).sort((a, b) => {
@@ -1015,7 +1075,8 @@ const PrintModal = ({ isOpen, onClose, onPrint, viewMode, currentDate, programsC
 };
 
 const ProgramCard = ({ program }) => {
-  const { permissions, deleteProgram, toggleCompletion, setEditProgram } = useContext(AppContext);
+  const { permissions, deleteProgram, toggleCompletion, setEditProgram, togglePublish } = useContext(AppContext);
+  const isUnpublished = program.published === false;
   const [isUpdating, setIsUpdating] = useState(false);
   const [showOptions, setShowOptions] = useState(false);
   const timerRef = useRef(null);
@@ -1158,6 +1219,17 @@ const ProgramCard = ({ program }) => {
             </a>
           </div>
         )}
+
+        {(program.addedBy || (permissions.canPublish && isUnpublished)) && (
+          <div className="mt-1.5 flex items-center gap-1.5 leading-none">
+            {permissions.canPublish && isUnpublished && (
+              <span className="text-[8px] font-semibold uppercase tracking-wider text-amber-700 bg-amber-50 border border-amber-200 rounded px-1 py-[1px]">Not published</span>
+            )}
+            {program.addedBy && (
+              <span className="text-[9px] font-light text-stone-400 tracking-wide">Added by {getAdminLabel(program.addedBy)}</span>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Actions & Priority */}
@@ -1177,6 +1249,15 @@ const ProgramCard = ({ program }) => {
                 onPointerDown={(e) => { e.stopPropagation(); setShowOptions(false); }}
               />
               <div className="absolute right-12 top-1/2 -translate-y-1/2 z-50 bg-white rounded-full shadow-lg border border-stone-200 p-1 flex items-center gap-1 animate-in fade-in zoom-in-95 duration-200">
+                {permissions.canPublish && program.published !== undefined && (
+                  <button
+                    onClick={(e) => { e.stopPropagation(); togglePublish(program); setShowOptions(false); }}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-full transition-colors whitespace-nowrap ${isUnpublished ? 'bg-green-600 text-white hover:bg-green-700' : 'text-stone-500 hover:bg-stone-100'}`}
+                    aria-label={isUnpublished ? 'Publish' : 'Unpublish'}
+                  >
+                    {isUnpublished ? 'Publish' : 'Unpublish'}
+                  </button>
+                )}
                 {permissions.canEdit && (
                   <button 
                     onClick={(e) => { e.stopPropagation(); setEditProgram(program); setShowOptions(false); }}
@@ -1242,6 +1323,98 @@ const ProgramCard = ({ program }) => {
         </div>
       </div>
     </div>
+  );
+};
+
+const IconBell = ({ size = 20, className = "" }) => (
+  <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+);
+
+// Header bell for View Only staff: the most recently published programmes, across all dates.
+const NotificationBell = ({ userName, onOpenDate }) => {
+  const seenKey = `shaji_notifSeen_${userName}`;
+  const [items, setItems] = useState([]);
+  const [isOpen, setIsOpen] = useState(false);
+  const [lastSeen, setLastSeen] = useState(() => {
+    try { return Number(localStorage.getItem(seenKey)) || 0; } catch (e) { return 0; }
+  });
+
+  useEffect(() => {
+    const q = query(collection(db, 'programs'), where('publishedAt', '>', 0), orderBy('publishedAt', 'desc'), limit(25));
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const list = [];
+      snapshot.forEach(d => {
+        const data = { id: d.id, ...d.data() };
+        if (data.published === true && data.type !== 'todo') list.push(data);
+      });
+      setItems(list.slice(0, 10));
+    }, (err) => console.error('Notifications error:', err));
+    return () => unsubscribe();
+  }, []);
+
+  const unreadCount = items.filter(p => p.publishedAt > lastSeen).length;
+
+  // `openedAt` keeps the "new" highlight inside the popup while the badge clears.
+  const [openedAt, setOpenedAt] = useState(lastSeen);
+  const handleOpen = () => {
+    const now = Date.now();
+    setOpenedAt(lastSeen);
+    setLastSeen(now);
+    setIsOpen(true);
+    try { localStorage.setItem(seenKey, String(now)); } catch (e) {}
+  };
+
+  return (
+    <>
+      <button
+        onClick={handleOpen}
+        className="relative p-2 text-[#7a6b63] hover:text-[#3a2e26] hover:bg-[#eae6e1] rounded-lg transition-colors"
+        title="Notifications"
+      >
+        <IconBell size={18} />
+        {unreadCount > 0 && (
+          <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 bg-red-600 text-white text-[10px] font-bold rounded-full flex items-center justify-center border-2 border-white">
+            {unreadCount > 9 ? '9+' : unreadCount}
+          </span>
+        )}
+      </button>
+
+      {isOpen && (
+        <div className="fixed inset-0 z-50 flex items-start justify-center sm:justify-end p-4 pt-20 bg-black/20" onClick={() => setIsOpen(false)}>
+          <div className="w-full max-w-sm bg-white rounded-2xl shadow-2xl border border-stone-200 overflow-hidden animate-in fade-in zoom-in-95 duration-200" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between px-4 py-3 border-b border-stone-100">
+              <h3 className="font-semibold text-[#3a2e26] text-sm">Recently added programmes</h3>
+              <button onClick={() => setIsOpen(false)} className="p-1 text-stone-400 hover:text-stone-700 rounded-full">
+                <IconX size={18} />
+              </button>
+            </div>
+            <div className="max-h-[60vh] overflow-y-auto divide-y divide-stone-100">
+              {items.length === 0 ? (
+                <p className="p-6 text-center text-sm text-stone-400">No new programmes yet.</p>
+              ) : items.map(p => {
+                const isNew = p.publishedAt > openedAt;
+                return (
+                  <button
+                    key={p.id}
+                    onClick={() => { setIsOpen(false); onOpenDate(p.date); }}
+                    className={`w-full text-left px-4 py-3 hover:bg-stone-50 transition-colors flex gap-3 ${isNew ? 'bg-red-50/40' : ''}`}
+                  >
+                    <span className={`mt-1.5 w-2 h-2 rounded-full flex-shrink-0 ${isNew ? 'bg-red-600' : 'bg-transparent'}`} />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-medium text-stone-900 leading-snug break-words line-clamp-2">{p.eventName}</p>
+                      <p className="text-xs text-[#4a3b32] mt-1 font-medium">
+                        {new Date(p.date + 'T00:00:00').toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}
+                        {p.time && <span> · {formatTime12(p.time)}</span>}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+    </>
   );
 };
 
@@ -1742,6 +1915,7 @@ const MainApp = () => {
   const displayPrograms = useMemo(() => {
     // First filter by active view mode
     let filtered = programs.filter(p => {
+      if (!permissions.canPublish && !isVisibleToViewers(p)) return false;
       if (viewMode === 'schedule') return !p.type || p.type === 'schedule';
       return p.type === 'todo';
     });
@@ -1781,7 +1955,7 @@ const MainApp = () => {
     }
     
     return sorted;
-  }, [programs, sortBy, permissions.canViewPriority, viewMode]);
+  }, [programs, sortBy, permissions.canViewPriority, permissions.canPublish, viewMode]);
 
   const printPrograms = useMemo(() => {
     let filtered = programs.filter(p => {
@@ -1817,7 +1991,9 @@ const MainApp = () => {
         ...data, 
         date: dateStr,
         completed: false,
-        createdAt: Date.now()
+        createdAt: Date.now(),
+        addedBy: user.adminType || null,
+        published: false
       };
       const docRef = await addDoc(collection(db, 'programs'), newDoc);
       closeModal('#add', setIsAddOpen);
@@ -1845,6 +2021,19 @@ const MainApp = () => {
       await deleteDoc(doc(db, 'programs', id));
     } catch (e) {
       console.error(e);
+    }
+  };
+
+  // Any of the three admins can publish (or unpublish) any entry.
+  const togglePublish = async (program) => {
+    try {
+      const willPublish = program.published === false;
+      await updateDoc(doc(db, 'programs', program.id), willPublish
+        ? { published: true, publishedAt: Date.now(), publishedBy: user.adminType || null }
+        : { published: false, publishedAt: null, publishedBy: null });
+    } catch (e) {
+      console.error(e);
+      alert('Could not update: ' + e.message);
     }
   };
 
@@ -2039,7 +2228,7 @@ User said: "${transcript}"`
   };
 
   const contextValue = {
-    programs, permissions, deleteProgram, toggleCompletion, setEditProgram
+    programs, permissions, deleteProgram, toggleCompletion, setEditProgram, togglePublish
   };
 
   return (
@@ -2116,7 +2305,13 @@ User said: "${transcript}"`
             
             {/* Actions (Right) */}
             <div className="flex items-center gap-1 sm:gap-2 justify-end">
-              <button 
+              {user.role === ROLES.PS_VIEW && (
+                <NotificationBell
+                  userName={user.name}
+                  onOpenDate={(d) => { setActiveScreen('main'); setViewMode('schedule'); setCurrentDate(new Date(d + 'T00:00:00')); window.scrollTo(0, 0); }}
+                />
+              )}
+              <button
                 onClick={() => fetchPrograms(dateStr, true)}
                 className={`p-2 text-[#7a6b63] hover:text-[#3a2e26] hover:bg-[#eae6e1] rounded-lg transition-all ${isRefreshing ? 'animate-spin text-[#4a3b32]' : ''}`}
                 title="Refresh Data"
@@ -2537,17 +2732,24 @@ export default function App() {
     try {
       // Check localStorage first (for remembered admin sessions)
       const rememberedUser = localStorage.getItem('appUser_remembered');
-      if (rememberedUser) return JSON.parse(rememberedUser);
       // Then check sessionStorage (for current-tab sessions)
       const savedUser = sessionStorage.getItem('appUser');
-      return savedUser ? JSON.parse(savedUser) : null;
+      const parsed = rememberedUser ? JSON.parse(rememberedUser) : savedUser ? JSON.parse(savedUser) : null;
+      // Admin sessions from before the Minister / PS / PA split don't say who is signed in,
+      // so ask them to sign in again once.
+      if (parsed && parsed.role === 'ps_edit' && !parsed.adminType) {
+        localStorage.removeItem('appUser_remembered');
+        sessionStorage.removeItem('appUser');
+        return null;
+      }
+      return parsed;
     } catch (e) {
       return null;
     }
   });
 
-  const login = (role, name = 'Admin', rememberMe = false) => {
-    const newUser = { id: 'local-user', role, name };
+  const login = (role, name = 'Admin', rememberMe = false, adminType = null) => {
+    const newUser = { id: 'local-user', role, name, ...(adminType ? { adminType } : {}) };
     setUser(newUser);
     sessionStorage.setItem('appUser', JSON.stringify(newUser));
     // Only persist to localStorage if admin chose "Stay logged in"
