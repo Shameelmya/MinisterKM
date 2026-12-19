@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { collection, addDoc, updateDoc, deleteDoc, doc, query, onSnapshot, orderBy, serverTimestamp, setDoc } from 'firebase/firestore';
+import { runInBackground } from './firestoreFast';
 import { db } from './App'; 
 import { Folder as IconFolder, FolderPlus as IconFolderPlus, Search as IconSearch, FileText as IconFileText, Trash2 as IconTrash2, PenTool as IconPenTool, Edit3 as IconEdit3, ChevronDown as IconChevronDown, X as IconX, ChevronRight as IconChevronRight, ArrowLeft as IconArrowLeft, Type as IconType, PenLine as IconPenLine } from 'lucide-react';
 import NoteEditor from './NoteEditor';
@@ -180,11 +181,11 @@ export default function NotesApp() {
     e.preventDefault();
     if (!newFolderName.trim()) return;
     try {
-      await addDoc(collection(db, 'folders'), {
+      runInBackground(addDoc(collection(db, 'folders'), {
         name: newFolderName.trim(),
         parentId: activeFolderId || null,
         createdAt: serverTimestamp()
-      });
+      }), 'Error creating folder');
       setNewFolderName('');
       window.history.back(); // Pop the creating folder state
     } catch (error) {
@@ -207,9 +208,9 @@ export default function NotesApp() {
     e.preventDefault();
     if (!renameValue.trim() || !renameFolder) return;
     try {
-      await updateDoc(doc(db, 'folders', renameFolder.id), {
+      runInBackground(updateDoc(doc(db, 'folders', renameFolder.id), {
         name: renameValue.trim()
-      });
+      }), 'Error renaming folder');
       setRenameFolder(null);
     } catch (error) {
       alert("Error renaming folder: " + error.message);
@@ -233,9 +234,9 @@ export default function NotesApp() {
     for (const id of folderIdsToDelete) {
       const folderNotes = notes.filter(n => n.folderId === id);
       for (const n of folderNotes) {
-        await deleteDoc(doc(db, 'notes', n.id));
+        runInBackground(deleteDoc(doc(db, 'notes', n.id)), 'Error deleting note');
       }
-      await deleteDoc(doc(db, 'folders', id));
+      runInBackground(deleteDoc(doc(db, 'folders', id)), 'Error deleting folder');
     }
     
     if (folderIdsToDelete.includes(activeFolderId)) {
@@ -268,10 +269,10 @@ export default function NotesApp() {
   const handleSaveNote = async (noteData) => {
     if (!activeNote) return;
     try {
-      await updateDoc(doc(db, 'notes', activeNote.id), {
+      runInBackground(updateDoc(doc(db, 'notes', activeNote.id), {
         ...noteData,
         updatedAt: serverTimestamp()
-      });
+      }), 'Error saving note');
       setActiveNote(null);
     } catch (error) {
       alert("Error saving note: " + error.message);
@@ -287,7 +288,7 @@ export default function NotesApp() {
     const tempId = noteId;
     setDeleteConfirm(null);
     try {
-      await deleteDoc(doc(db, 'notes', tempId));
+      runInBackground(deleteDoc(doc(db, 'notes', tempId)), 'Error deleting note');
       if (activeNote && activeNote.id === tempId) setActiveNote(null);
     } catch (error) {
       alert("Error deleting note: " + error.message);

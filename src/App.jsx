@@ -1,7 +1,8 @@
 import React, { useState, useEffect, createContext, useContext, useMemo, useRef } from 'react';
 import { initializeApp } from 'firebase/app';
-import { getFirestore, initializeFirestore, persistentLocalCache, collection, addDoc, updateDoc, deleteDoc, doc, query, where, getDocs, onSnapshot, getDoc, setDoc, orderBy, limit } from 'firebase/firestore';
+import { getFirestore, initializeFirestore, persistentLocalCache, collection, addDoc, updateDoc, deleteDoc, doc, query, where, getDocs, onSnapshot, getDoc, setDoc, orderBy, limit, persistentMultipleTabManager } from 'firebase/firestore';
 import NotesApp from './NotesApp';
+import { runInBackground, fastGetDocs, fastGetDoc } from './firestoreFast';
 
 const getLocalDateString = (date) => {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
@@ -85,7 +86,7 @@ const firebaseApp = initializeApp(firebaseConfig);
 export let db;
 try {
   db = initializeFirestore(firebaseApp, {
-    localCache: persistentLocalCache()
+    localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() })
   });
 } catch (error) {
   db = getFirestore(firebaseApp);
@@ -742,7 +743,7 @@ const CalendarModal = ({ isOpen, onClose, selectedDate, onSelectDate }) => {
             where('date', '>=', startDate), 
             where('date', '<=', endDate)
           );
-          const snapshot = await getDocs(q);
+          const snapshot = await fastGetDocs(q);
           const counts = {};
           snapshot.forEach(doc => {
             const data = doc.data();
@@ -939,7 +940,7 @@ const PrintModal = ({ isOpen, onClose, onPrint, viewMode, currentDate, programsC
         if (!progs) {
           try {
             const q = query(collection(db, 'programs'), where('date', '==', dStr));
-            const pSnap = await getDocs(q);
+            const pSnap = await fastGetDocs(q);
             progs = pSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
           } catch (err) {
             console.error("Error fetching programs:", err);
@@ -964,7 +965,7 @@ const PrintModal = ({ isOpen, onClose, onPrint, viewMode, currentDate, programsC
         let icData = inChargeCache?.[dStr];
         if (icData === undefined) {
           try {
-            const icSnap = await getDoc(doc(db, 'in_charge', dStr));
+            const icSnap = await fastGetDoc(doc(db, 'in_charge', dStr));
             icData = icSnap.exists() ? icSnap.data() : null;
           } catch (err) {
             console.error("Error fetching in_charge:", err);
@@ -1324,13 +1325,16 @@ const ProgramCard = ({ program }) => {
           </div>
         )}
 
-        {(program.addedBy || (permissions.seesAll && isUnpublished)) && (
-          <div className="mt-1.5 flex items-center gap-1.5 leading-none">
+        {(program.addedBy || program._pending || (permissions.seesAll && isUnpublished)) && (
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 leading-none whitespace-nowrap">
             {permissions.seesAll && isUnpublished && (
               <span className="text-[8px] font-semibold uppercase tracking-wider text-stone-500 bg-stone-100 border border-stone-200 rounded px-1 py-[1px]">Not published</span>
             )}
             {program.addedBy && (
               <span className="text-[9px] font-light text-stone-400 tracking-wide">Added by {getAdminLabel(program.addedBy)}</span>
+            )}
+            {program._pending && (
+              <span className="text-[9px] font-light text-sky-600 tracking-wide">Syncing…</span>
             )}
           </div>
         )}
@@ -1566,7 +1570,7 @@ const GlobalSearchModal = ({ isOpen, onClose, onOpenDate, onPrint, isViewer }) =
   useEffect(() => {
     if (!isOpen) return;
     setIsLoading(true);
-    getDocs(collection(db, 'programs')).then(snap => {
+    fastGetDocs(collection(db, 'programs')).then(snap => {
       setAllPrograms(snap.docs.map(d => ({ id: d.id, ...d.data() })));
     }).catch(err => {
       console.error('Search load error:', err);
@@ -2144,7 +2148,7 @@ const InChargeModal = ({ isOpen, onClose, inChargeInfo, dateStr }) => {
   const handleSave = async () => {
     setIsSaving(true);
     try {
-      await setDoc(doc(db, 'in_charge', dateStr), localInfo);
+      runInBackground(setDoc(doc(db, 'in_charge', dateStr), localInfo), 'Failed to save In Charge');
       onClose();
     } catch (e) {
       console.error(e);
@@ -2238,6 +2242,236 @@ const InChargeModal = ({ isOpen, onClose, inChargeInfo, dateStr }) => {
   );
 };
 
+// A4 with 15 mm margins: the printable height in CSS pixels, as html2pdf slices it.
+const PDF_PAGE_HEIGHT_PX = Math.floor((297 - 2 * 15) * 96 / 25.4);
+const PDF_SAFETY_PX = 3;
+
+// Copies the hidden PDF page and inserts spacers so that no programme (or a day that fits
+// on one page) is ever cut across two pages. A programme that starts a new page gets its
+// own top border. Works on a copy so React's page is never touched.
+const paginateForPdf = (source) => {
+  const host = document.createElement('div');
+  host.className = 'pdf-paginate-host';
+  Object.assign(host.style, { position: 'fixed', left: '-10000px', top: '0', width: source.offsetWidth + 'px', pointerEvents: 'none' });
+  const clone = source.cloneNode(true);
+  clone.removeAttribute('id');
+  host.appendChild(clone);
+  document.body.appendChild(host);
+
+  const pageH = PDF_PAGE_HEIGHT_PX;
+  const rootTop = () => clone.getBoundingClientRect().top;
+  // Parents come before children in document order, so a whole day is placed first.
+  clone.querySelectorAll('.pdf-day, .pdf-avoid').forEach(el => {
+    const base = rootTop();
+    const r = el.getBoundingClientRect();
+    const top = r.top - base;
+    const bottom = r.bottom - base;
+    if (bottom - top > pageH - 2 * PDF_SAFETY_PX) return; // taller than a page: can't avoid a cut
+    const startPage = Math.floor(top / pageH);
+    const endPage = Math.floor((bottom + PDF_SAFETY_PX) / pageH);
+    if (endPage === startPage) return;
+    const spacer = document.createElement('div');
+    spacer.style.height = ((startPage + 1) * pageH - top + PDF_SAFETY_PX) + 'px';
+    el.parentNode.insertBefore(spacer, el);
+    if (el.classList.contains('pdf-row')) el.classList.add('pdf-page-start');
+  });
+  return clone;
+};
+
+// Writes the footer into each page's bottom margin, so it never needs a page of its own.
+const stampPdfFooter = (pdf) => {
+  const total = pdf.internal.getNumberOfPages();
+  const pageW = pdf.internal.pageSize.getWidth();
+  const pageH = pdf.internal.pageSize.getHeight();
+  const generated = `GENERATED ON ${new Date().toLocaleString('en-IN')}`;
+  for (let i = 1; i <= total; i++) {
+    pdf.setPage(i);
+    pdf.setDrawColor(231, 229, 228);
+    pdf.setLineWidth(0.2);
+    pdf.line(15, pageH - 11, pageW - 15, pageH - 11);
+    pdf.setFont('helvetica', 'normal');
+    pdf.setFontSize(6.5);
+    pdf.setTextColor(168, 162, 158);
+    pdf.text('OFFICIAL SCHEDULE DOCUMENT', 15, pageH - 7);
+    pdf.text(`PAGE ${i} OF ${total}`, pageW / 2, pageH - 7, { align: 'center' });
+    pdf.text(generated, pageW - 15, pageH - 7, { align: 'right' });
+  }
+};
+
+// The hidden page that becomes the PDF.
+const PdfExportContent = ({ printConfig }) => (
+  <>
+        <div className="fixed top-0 left-0 w-full h-full pointer-events-none z-[-50] overflow-hidden">
+          <div className="w-[640px] mx-auto bg-white text-black px-8 pt-8 pb-2 font-sans" id="pdf-export-content">
+            {/* Main Header */}
+            <div className="mb-4 flex flex-col items-center border-b border-stone-200 pb-4">
+              <h1 className="text-3xl font-bold tracking-tight text-[#4a3b32] mb-1.5">KM Shaji</h1>
+              <h2 className="text-base font-normal text-stone-600 mb-1">Hon. Minister of LSGD, Keralam</h2>
+              <h3 className="text-lg font-bold text-stone-900">
+                {printConfig.viewMode === 'todo' ? 'To-Do List' : 'Programme Schedule'}
+              </h3>
+              {printConfig.subtitle && (
+                <p className="text-sm font-medium text-stone-600 mt-1">{printConfig.subtitle}</p>
+              )}
+            </div>
+
+            {/* Iterate over selected dates */}
+            {printConfig.sortedDates && printConfig.sortedDates.map((dateStr, index) => {
+              const inCharge = printConfig.inChargeByDate?.[dateStr];
+              const progs = printConfig.groupedPrograms?.[dateStr] || [];
+              if (progs.length === 0) return null;
+              const isSchedule = printConfig.viewMode === 'schedule';
+              const cell = 'border-b border-r border-stone-400';
+
+              // One programme = one small table. Separate blocks let the PDF engine move a whole
+              // programme to the next page instead of cutting it in half.
+              const renderRow = (p) => {
+                let displayTime = "—";
+                if (p.time && p.type !== 'todo') {
+                  const [h, m] = p.time.split(':');
+                  const hour = parseInt(h, 10);
+                  const ampm = hour >= 12 ? 'PM' : 'AM';
+                  const displayHour = hour % 12 || 12;
+                  displayTime = `${displayHour}:${m} ${ampm}`;
+                }
+                return (
+                  <table className="w-full border-separate border-spacing-0 bg-white" style={{ tableLayout: 'fixed' }}>
+                    <colgroup>
+                      {isSchedule && <col style={{ width: '112px' }} />}
+                      <col />
+                    </colgroup>
+                    <tbody>
+                      <tr>
+                        {isSchedule && (
+                          <td className={`pt-2 pb-4 px-4 font-bold text-base text-black ${cell} border-l align-middle text-left whitespace-nowrap`}>{displayTime}</td>
+                        )}
+                        <td className={`pt-2 pb-4 px-4 align-middle text-left text-base ${cell} ${isSchedule ? '' : 'border-l'} text-black`}>
+                          {p.completed && (
+                            <div className="mb-1.5">
+                              <span className="text-[9px] bg-stone-100 text-stone-500 px-2 py-0.5 rounded uppercase font-bold tracking-wider">Completed</span>
+                            </div>
+                          )}
+                          <div className="flex justify-between items-start gap-2">
+                            <div className={p.completed ? "line-through text-stone-400 whitespace-pre-wrap leading-snug break-words min-w-0" : "font-normal leading-snug whitespace-pre-wrap break-words min-w-0"}>
+                              {p.eventName}
+                              {p.coName && `\nC/o: ${p.coName}`}
+                              {p.contactNumber && (
+                                <>
+                                  <br />
+                                  Mob: <a href={`tel:${p.contactNumber}`} className="text-blue-600 no-underline">{p.contactNumber}</a>
+                                </>
+                              )}
+                            </div>
+                            {p.locationLink && (
+                              <a href={p.locationLink} target="_blank" rel="noopener noreferrer" className="flex-shrink-0 text-blue-600 text-[11px] font-medium leading-[14px] text-center mt-0.5" style={{ textDecoration: 'none', minWidth: '45px' }}>
+                                View<br/>Location
+                              </a>
+                            )}
+                          </div>
+                          {p.type === 'todo' && p.link && <div className="font-normal break-all mt-1">{p.link}</div>}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                );
+              };
+
+              return (
+                <div key={dateStr} className="pdf-day mb-8">
+                  {/* Date header, in-charge, column titles and the first programme stay together */}
+                  <div className="pdf-avoid">
+                  {/* Date Header */}
+                  <div style={{ textAlign: 'center', marginBottom: '8px' }}>
+                    <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'stretch' }}>
+                      <span style={{ fontSize: '18px', fontWeight: 'bold', color: '#292524', marginBottom: '8px' }}>
+                        {formatDate(new Date(dateStr))}
+                      </span>
+                      <div style={{ borderBottom: '1px solid #78716c' }}></div>
+                    </div>
+                  </div>
+
+                  {/* PA and Gunman details */}
+                  {printConfig.viewMode === 'schedule' && inCharge && (inCharge.pa?.name || inCharge.gunman?.name) && (
+                    <div style={{ marginBottom: '16px' }}>
+                      <table style={{ margin: '0 auto', textAlign: 'left', borderSpacing: '0', borderCollapse: 'separate' }}>
+                        <tbody>
+                          {inCharge.pa?.name && (
+                            <tr>
+                              <td style={{ paddingRight: '24px', verticalAlign: 'baseline', paddingBottom: '4px' }}>
+                                <div style={{ display: 'flex', alignItems: 'baseline' }}>
+                                  <span style={{ fontWeight: 'normal', color: '#292524', fontSize: '12px', marginRight: '4px' }}>PA in Charge : </span>
+                                  <span style={{ fontWeight: 'bold', fontSize: '15px', color: '#44403c', lineHeight: 1 }}>{inCharge.pa.name}</span>
+                                </div>
+                              </td>
+                              {inCharge.pa.phone && (
+                                <td style={{ verticalAlign: 'baseline', paddingBottom: '4px' }}>
+                                  <div style={{ display: 'flex', alignItems: 'baseline' }}>
+                                    <span style={{ fontWeight: 'normal', color: '#292524', fontSize: '12px', marginRight: '4px' }}>Phone : </span>
+                                    <a href={`tel:${inCharge.pa.phone}`} style={{ color: '#2563eb', textDecoration: 'none', fontWeight: 'bold', fontSize: '15px', lineHeight: 1 }}>{inCharge.pa.phone}</a>
+                                  </div>
+                                </td>
+                              )}
+                            </tr>
+                          )}
+                          {inCharge.gunman?.name && (
+                            <tr>
+                              <td style={{ paddingRight: '24px', verticalAlign: 'baseline' }}>
+                                <div style={{ display: 'flex', alignItems: 'baseline' }}>
+                                  <span style={{ fontWeight: 'normal', color: '#292524', fontSize: '12px', marginRight: '4px' }}>Gun man in Charge : </span>
+                                  <span style={{ fontWeight: 'bold', fontSize: '15px', color: '#44403c', lineHeight: 1 }}>{inCharge.gunman.name}</span>
+                                </div>
+                              </td>
+                              {inCharge.gunman.phone && (
+                                <td style={{ verticalAlign: 'baseline' }}>
+                                  <div style={{ display: 'flex', alignItems: 'baseline' }}>
+                                    <span style={{ fontWeight: 'normal', color: '#292524', fontSize: '12px', marginRight: '4px' }}>Phone : </span>
+                                    <a href={`tel:${inCharge.gunman.phone}`} style={{ color: '#2563eb', textDecoration: 'none', fontWeight: 'bold', fontSize: '15px', lineHeight: 1 }}>{inCharge.gunman.phone}</a>
+                                  </div>
+                                </td>
+                              )}
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {/* Column titles */}
+                  <table className="w-full border-separate border-spacing-0 bg-white" style={{ tableLayout: 'fixed' }}>
+                    <colgroup>
+                      {isSchedule && <col style={{ width: '112px' }} />}
+                      <col />
+                    </colgroup>
+                    <thead className="bg-[#4a3b32] text-white">
+                      <tr>
+                        {isSchedule && (
+                          <th className="pt-1.5 pb-3 px-3 font-bold text-[12px] tracking-wide border border-stone-400 align-middle text-center">Time</th>
+                        )}
+                        <th className={`pt-1.5 pb-3 px-3 font-bold text-[12px] tracking-wide border-t border-b border-r ${isSchedule ? '' : 'border-l'} border-stone-400 align-middle text-center`}>
+                          {isSchedule ? 'Programme' : 'Description'}
+                        </th>
+                      </tr>
+                    </thead>
+                  </table>
+                  {renderRow(progs[0])}
+                  </div>
+
+                  {/* Remaining programmes: each one moves to the next page whole if it doesn't fit */}
+                  {progs.slice(1).map(p => (
+                    <div key={p.id} className="pdf-avoid pdf-row">
+                      {renderRow(p)}
+                    </div>
+                  ))}
+                </div>
+              );
+            })}
+
+          </div>
+        </div>
+
+  </>
+);
+
 const MainApp = () => {
   const { user, logout } = useContext(AuthContext);
   const [currentDate, setCurrentDate] = useState(new Date());
@@ -2329,9 +2563,10 @@ const MainApp = () => {
   useEffect(() => {
     setIsLoading(true);
     const q = query(collection(db, 'programs'), where('date', '==', dateStr));
-    const unsubscribe = onSnapshot(q, (snapshot) => {
+    // includeMetadataChanges: also tells us when a just-saved entry has reached the server.
+    const unsubscribe = onSnapshot(q, { includeMetadataChanges: true }, (snapshot) => {
       const data = [];
-      snapshot.forEach(doc => data.push({ id: doc.id, ...doc.data() }));
+      snapshot.forEach(doc => data.push({ id: doc.id, ...doc.data(), _pending: doc.metadata.hasPendingWrites }));
       setProgramsCache(prev => ({ ...prev, [dateStr]: data }));
     }, (err) => {
       console.error("Firestore programs error:", err);
@@ -2447,7 +2682,7 @@ const MainApp = () => {
         addedBy: user.adminType || null,
         published: false
       };
-      const docRef = await addDoc(collection(db, 'programs'), newDoc);
+      runInBackground(addDoc(collection(db, 'programs'), newDoc), 'Could not save the entry');
       closeModal('#add', setIsAddOpen);
     } catch (e) {
       console.error(e);
@@ -2459,7 +2694,7 @@ const MainApp = () => {
   const handleEdit = async (data) => {
     setIsSaving(true);
     try {
-      await updateDoc(doc(db, 'programs', editProgram.id), data);
+      runInBackground(updateDoc(doc(db, 'programs', editProgram.id), data), 'Could not save the changes');
       closeModal('#edit', setEditProgram);
     } catch (e) {
       console.error(e);
@@ -2470,7 +2705,7 @@ const MainApp = () => {
 
   const deleteProgram = async (id) => {
     try {
-      await deleteDoc(doc(db, 'programs', id));
+      runInBackground(deleteDoc(doc(db, 'programs', id)), 'Could not delete');
     } catch (e) {
       console.error(e);
     }
@@ -2478,7 +2713,7 @@ const MainApp = () => {
 
   const toggleTentative = async (program) => {
     try {
-      await updateDoc(doc(db, 'programs', program.id), { tentative: !isTentative(program) });
+      runInBackground(updateDoc(doc(db, 'programs', program.id), { tentative: !isTentative(program) }), 'Could not update');
     } catch (e) {
       console.error(e);
       alert('Could not update: ' + e.message);
@@ -2489,9 +2724,9 @@ const MainApp = () => {
   const togglePublish = async (program) => {
     try {
       const willPublish = program.published === false;
-      await updateDoc(doc(db, 'programs', program.id), willPublish
+      runInBackground(updateDoc(doc(db, 'programs', program.id), willPublish
         ? { published: true, publishedAt: Date.now(), publishedBy: user.adminType || null }
-        : { published: false, publishedAt: null, publishedBy: null });
+        : { published: false, publishedAt: null, publishedBy: null }), 'Could not update');
     } catch (e) {
       console.error(e);
       alert('Could not update: ' + e.message);
@@ -2500,11 +2735,17 @@ const MainApp = () => {
 
   const toggleCompletion = async (id, status) => {
     try {
-      await updateDoc(doc(db, 'programs', id), { completed: !status });
+      runInBackground(updateDoc(doc(db, 'programs', id), { completed: !status }), 'Could not update');
     } catch (e) {
       console.error(e);
     }
   };
+
+  // Load the PDF tool in the background, so the first export doesn't wait for it.
+  useEffect(() => {
+    const t = setTimeout(() => { import('html2pdf.js').catch(() => {}); }, 3000);
+    return () => clearTimeout(t);
+  }, []);
 
   // Every export first asks whether the concerned people were informed as per protocol.
   const requestPdfExport = (config) => setPendingExport(config);
@@ -2515,8 +2756,9 @@ const MainApp = () => {
     
     setTimeout(async () => {
       try {
-        const element = document.getElementById('pdf-export-content');
-        if (!element) return;
+        const source = document.getElementById('pdf-export-content');
+        if (!source) return;
+        const element = paginateForPdf(source);
 
         
         const html2pdf = (await import('html2pdf.js')).default;
@@ -2524,9 +2766,12 @@ const MainApp = () => {
         const opt = {
           margin:       15,
           filename:     config.fileLabel ? `KM_Shaji_${config.fileLabel}_Programmes.pdf` : `KM_Shaji_${config.viewMode === 'todo' ? 'ToDo' : 'Schedule'}_${dateStr}.pdf`,
-          image:        { type: 'jpeg', quality: 1 },
-          html2canvas:  { scale: 2, useCORS: true, logging: false },
+          image:        { type: 'jpeg', quality: 0.92 },
+          // iPhones refuse very large drawings (about 16 million pixels): long exports get a
+          // slightly lower scale instead of a blank or very slow PDF.
+          html2canvas:  { scale: Math.max(1, Math.min(2, Math.sqrt(14000000 / (680 * Math.max(1, element.offsetHeight))))), useCORS: true, logging: false },
           jsPDF:        { unit: 'mm', format: 'a4', orientation: 'portrait' },
+          pagebreak:    { mode: [] }, // page breaks are already placed by paginateForPdf
           enableLinks:  true
         };
         
@@ -2534,16 +2779,18 @@ const MainApp = () => {
         // So on phones we build the file first and let the person tap Share / Open in a sheet on top.
         const isPhone = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ||
           (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+        const pdf = await html2pdf().from(element).set(opt).toPdf().get('pdf');
+        stampPdfFooter(pdf);
         if (isPhone) {
-          const blob = await html2pdf().from(element).set(opt).outputPdf('blob');
-          setPdfReady({ blob: new Blob([blob], { type: 'application/pdf' }), filename: opt.filename });
+          setPdfReady({ blob: pdf.output('blob'), filename: opt.filename });
         } else {
-          await html2pdf().from(element).set(opt).save();
+          pdf.save(opt.filename);
         }
       } catch (err) {
         console.error("PDF Export failed:", err);
         alert('PDF export failed. Please try again.');
       } finally {
+        document.querySelectorAll('.pdf-paginate-host').forEach(n => n.remove());
         setIsExporting(false);
       }
     }, 400); // Give React time to render the hidden table with new config
@@ -3101,153 +3348,7 @@ User said: "${transcript}"`
         <SettingsModal isOpen={isSettingsOpen} onClose={() => closeModal('#settings', setIsSettingsOpen)} />
 
         {/* PDF EXPORT CONTENT - HIDDEN BEHIND APP */}
-        <div className="fixed top-0 left-0 w-full h-full pointer-events-none z-[-50] overflow-hidden">
-          <div className="w-[640px] mx-auto bg-white text-black p-8 font-sans" id="pdf-export-content">
-            {/* Main Header */}
-            <div className="mb-4 flex flex-col items-center border-b border-stone-200 pb-4">
-              <h1 className="text-3xl font-bold tracking-tight text-[#4a3b32] mb-1.5">KM Shaji</h1>
-              <h2 className="text-base font-normal text-stone-600 mb-1">Hon. Minister of LSGD, Keralam</h2>
-              <h3 className="text-lg font-bold text-stone-900">
-                {printConfig.viewMode === 'todo' ? 'To-Do List' : 'Programme Schedule'}
-              </h3>
-              {printConfig.subtitle && (
-                <p className="text-sm font-medium text-stone-600 mt-1">{printConfig.subtitle}</p>
-              )}
-            </div>
-
-            {/* Iterate over selected dates */}
-            {printConfig.sortedDates && printConfig.sortedDates.map((dateStr, index) => {
-              const inCharge = printConfig.inChargeByDate?.[dateStr];
-              const progs = printConfig.groupedPrograms?.[dateStr] || [];
-              if (progs.length === 0) return null;
-
-              return (
-                <div key={dateStr} className="mb-8" style={{ pageBreakInside: 'avoid' }}>
-                  {/* Date Header */}
-                  <div style={{ textAlign: 'center', marginBottom: '8px' }}>
-                    <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'stretch' }}>
-                      <span style={{ fontSize: '18px', fontWeight: 'bold', color: '#292524', marginBottom: '8px' }}>
-                        {formatDate(new Date(dateStr))}
-                      </span>
-                      <div style={{ borderBottom: '1px solid #78716c' }}></div>
-                    </div>
-                  </div>
-
-                  {/* PA and Gunman details */}
-                  {printConfig.viewMode === 'schedule' && inCharge && (inCharge.pa?.name || inCharge.gunman?.name) && (
-                    <div style={{ marginBottom: '16px' }}>
-                      <table style={{ margin: '0 auto', textAlign: 'left', borderSpacing: '0', borderCollapse: 'separate' }}>
-                        <tbody>
-                          {inCharge.pa?.name && (
-                            <tr>
-                              <td style={{ paddingRight: '24px', verticalAlign: 'baseline', paddingBottom: '4px' }}>
-                                <div style={{ display: 'flex', alignItems: 'baseline' }}>
-                                  <span style={{ fontWeight: 'normal', color: '#292524', fontSize: '12px', marginRight: '4px' }}>PA in Charge : </span>
-                                  <span style={{ fontWeight: 'bold', fontSize: '15px', color: '#44403c', lineHeight: 1 }}>{inCharge.pa.name}</span>
-                                </div>
-                              </td>
-                              {inCharge.pa.phone && (
-                                <td style={{ verticalAlign: 'baseline', paddingBottom: '4px' }}>
-                                  <div style={{ display: 'flex', alignItems: 'baseline' }}>
-                                    <span style={{ fontWeight: 'normal', color: '#292524', fontSize: '12px', marginRight: '4px' }}>Phone : </span>
-                                    <a href={`tel:${inCharge.pa.phone}`} style={{ color: '#2563eb', textDecoration: 'none', fontWeight: 'bold', fontSize: '15px', lineHeight: 1 }}>{inCharge.pa.phone}</a>
-                                  </div>
-                                </td>
-                              )}
-                            </tr>
-                          )}
-                          {inCharge.gunman?.name && (
-                            <tr>
-                              <td style={{ paddingRight: '24px', verticalAlign: 'baseline' }}>
-                                <div style={{ display: 'flex', alignItems: 'baseline' }}>
-                                  <span style={{ fontWeight: 'normal', color: '#292524', fontSize: '12px', marginRight: '4px' }}>Gun man in Charge : </span>
-                                  <span style={{ fontWeight: 'bold', fontSize: '15px', color: '#44403c', lineHeight: 1 }}>{inCharge.gunman.name}</span>
-                                </div>
-                              </td>
-                              {inCharge.gunman.phone && (
-                                <td style={{ verticalAlign: 'baseline' }}>
-                                  <div style={{ display: 'flex', alignItems: 'baseline' }}>
-                                    <span style={{ fontWeight: 'normal', color: '#292524', fontSize: '12px', marginRight: '4px' }}>Phone : </span>
-                                    <a href={`tel:${inCharge.gunman.phone}`} style={{ color: '#2563eb', textDecoration: 'none', fontWeight: 'bold', fontSize: '15px', lineHeight: 1 }}>{inCharge.gunman.phone}</a>
-                                  </div>
-                                </td>
-                              )}
-                            </tr>
-                          )}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-
-                  {/* Table for this Date */}
-                  <table className="w-full text-center border-separate border-spacing-0 bg-white border-t border-l border-stone-400">
-                    <thead className="bg-[#4a3b32] text-white">
-                      <tr>
-                        {printConfig.viewMode === 'schedule' && (
-                          <th className="pt-1.5 pb-3 px-3 font-bold text-[12px] tracking-wide border-b border-r border-stone-400 w-24 align-middle">Time</th>
-                        )}
-                        <th className="pt-1.5 pb-3 px-3 font-bold text-[12px] tracking-wide border-b border-r border-stone-400 align-middle">
-                          {printConfig.viewMode === 'schedule' ? 'Programme' : 'Description'}
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody className="bg-white">
-                      {progs.map(p => {
-                        let displayTime = "—";
-                        if (p.time && p.type !== 'todo') {
-                          const [h, m] = p.time.split(':');
-                          const hour = parseInt(h, 10);
-                          const ampm = hour >= 12 ? 'PM' : 'AM';
-                          const displayHour = hour % 12 || 12;
-                          displayTime = `${displayHour}:${m} ${ampm}`;
-                        }
-
-                        return (
-                          <tr key={p.id} className="page-break-inside-avoid">
-                            {printConfig.viewMode === 'schedule' && (
-                              <td className="pt-2 pb-4 px-4 font-bold text-base text-black border-b border-r border-stone-400 align-middle text-left whitespace-nowrap">{displayTime}</td>
-                            )}
-                            <td className="pt-2 pb-4 px-4 align-middle text-left text-base border-b border-r border-stone-400 text-black">
-                              {p.completed && (
-                                <div className="mb-1.5">
-                                  <span className="text-[9px] bg-stone-100 text-stone-500 px-2 py-0.5 rounded uppercase font-bold tracking-wider">Completed</span>
-                                </div>
-                              )}
-                              <div className="flex justify-between items-start gap-2">
-                                <div className={p.completed ? "line-through text-stone-400 whitespace-pre-wrap leading-snug" : "font-normal leading-snug whitespace-pre-wrap"}>
-                                  {p.eventName}
-                                  {p.coName && `\nC/o: ${p.coName}`}
-                                  {p.contactNumber && (
-                                    <>
-                                      <br />
-                                      Mob: <a href={`tel:${p.contactNumber}`} className="text-blue-600 no-underline">{p.contactNumber}</a>
-                                    </>
-                                  )}
-                                </div>
-                                {p.locationLink && (
-                                  <a href={p.locationLink} target="_blank" rel="noopener noreferrer" className="flex-shrink-0 text-blue-600 text-[11px] font-medium leading-[14px] text-center mt-0.5" style={{ textDecoration: 'none', minWidth: '45px' }}>
-                                    View<br/>Location
-                                  </a>
-                                )}
-                              </div>
-                              {p.type === 'todo' && p.link && <div className="font-normal break-all mt-1">{p.link}</div>}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              );
-            })}
-
-            {/* Footer */}
-            <div className="pt-4 border-t border-stone-200 flex justify-between items-center text-[10px] text-stone-400 uppercase tracking-widest mt-8">
-              <span>Official Schedule Document</span>
-              <span>Generated on {new Date().toLocaleString('en-IN')}</span>
-            </div>
-          </div>
-        </div>
+        <PdfExportContent printConfig={printConfig} />
 
       </div>
     </AppContext.Provider>
@@ -3412,6 +3513,10 @@ export default function App() {
           /* Table styling */
           .print-table th { -webkit-print-color-adjust: exact; background-color: #f5f5f4 !important; }
           .page-break-inside-avoid { page-break-inside: avoid; }
+        }
+        /* A programme moved to a new PDF page gets its own top border */
+        .pdf-page-start td { border-top: 1px solid #a8a29e; }
+        @media print {
         }
       `}</style>
       <UpdateBanner />
