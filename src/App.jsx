@@ -1010,9 +1010,11 @@ const PrintModal = ({ isOpen, onClose, onPrint, viewMode, currentDate, programsC
       groupedPrograms: filteredProgramsByDate, 
       inChargeByDate: fetchedData.inCharge,
       sortedDates: fetchedData.sortedDates.filter(d => filteredProgramsByDate[d] && filteredProgramsByDate[d].length > 0),
-      viewMode 
+      viewMode,
+      // Close this window only once the protocol reminder is answered and the PDF starts.
+      onGenerated: () => onClose(),
+      onCancelled: () => setIsExportingModal(false)
     });
-    setTimeout(() => onClose(), 1000);
   };
 
   const year = viewDate.getFullYear();
@@ -3035,8 +3037,8 @@ User said: "${transcript}"`
         )}
         {pendingExport && (
           <ProtocolReminder
-            onCancel={() => setPendingExport(null)}
-            onGenerate={() => { const cfg = pendingExport; setPendingExport(null); handlePdfExport(cfg); }}
+            onCancel={() => { pendingExport.onCancelled?.(); setPendingExport(null); }}
+            onGenerate={() => { const cfg = pendingExport; setPendingExport(null); cfg.onGenerated?.(); handlePdfExport(cfg); }}
           />
         )}
         {pdfReady && <PdfReadySheet pdf={pdfReady} onClose={() => setPdfReady(null)} />}
