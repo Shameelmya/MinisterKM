@@ -231,7 +231,7 @@ const LoginCover = () => {
       if (selectedRole === ROLES.PS_EDIT) {
         login(selectedRole, getAdminLabel(selectedAdmin), rememberMe, selectedAdmin);
       } else {
-        login(selectedRole, selectedStaff.name, false);
+        login(selectedRole, selectedStaff.name, false, null, selectedStaff.id);
       }
     } else {
       setError('Incorrect password');
@@ -713,8 +713,8 @@ const ProgramForm = ({ initialData, onSubmit, onCancel, isSaving }) => {
 };
 
 const CalendarModal = ({ isOpen, onClose, selectedDate, onSelectDate }) => {
-  const { user } = useContext(AuthContext);
-  const isViewer = user?.role !== ROLES.PS_EDIT;
+  const appCtx = useContext(AppContext);
+  const isViewer = !appCtx?.permissions?.seesAll;
   const [viewDate, setViewDate] = useState(new Date(selectedDate));
   const [showPicker, setShowPicker] = useState(false);
   const [monthCounts, setMonthCounts] = useState({});
@@ -757,7 +757,7 @@ const CalendarModal = ({ isOpen, onClose, selectedDate, onSelectDate }) => {
       };
       fetchMonthData();
     }
-  }, [isOpen, year, month]);
+  }, [isOpen, year, month, isViewer]);
 
   if (!isOpen) return null;
 
@@ -882,8 +882,8 @@ const CalendarModal = ({ isOpen, onClose, selectedDate, onSelectDate }) => {
 };
 
 const PrintModal = ({ isOpen, onClose, onPrint, viewMode, currentDate, programsCache, inChargeCache }) => {
-  const { user } = useContext(AuthContext);
-  const isViewer = user?.role !== ROLES.PS_EDIT;
+  const appCtx = useContext(AppContext);
+  const isViewer = !appCtx?.permissions?.seesAll;
   const [step, setStep] = useState('mode'); // 'mode', 'dates', 'programs'
   const [selectedDates, setSelectedDates] = useState([]);
   const [viewDate, setViewDate] = useState(new Date());
@@ -1324,9 +1324,9 @@ const ProgramCard = ({ program }) => {
           </div>
         )}
 
-        {(program.addedBy || (permissions.canPublish && isUnpublished)) && (
+        {(program.addedBy || (permissions.seesAll && isUnpublished)) && (
           <div className="mt-1.5 flex items-center gap-1.5 leading-none">
-            {permissions.canPublish && isUnpublished && (
+            {permissions.seesAll && isUnpublished && (
               <span className="text-[8px] font-semibold uppercase tracking-wider text-stone-500 bg-stone-100 border border-stone-200 rounded px-1 py-[1px]">Not published</span>
             )}
             {program.addedBy && (
@@ -1818,6 +1818,7 @@ const SettingsModal = ({ isOpen, onClose }) => {
   const [staffList, setStaffList] = useState([]);
   const [newStaffName, setNewStaffName] = useState('');
   const [newStaffPassword, setNewStaffPassword] = useState('');
+  const [newStaffSeesAll, setNewStaffSeesAll] = useState(false);
   const [isAddingStaff, setIsAddingStaff] = useState(false);
   const [loadingStaff, setLoadingStaff] = useState(false);
 
@@ -1854,15 +1855,27 @@ const SettingsModal = ({ isOpen, onClose }) => {
         name: newStaffName.trim(),
         password: newStaffPassword.trim(),
         isEnabled: true,
+        canSeeAll: newStaffSeesAll,
         createdAt: new Date().toISOString()
       });
       setNewStaffName('');
       setNewStaffPassword('');
+      setNewStaffSeesAll(false);
       fetchStaff();
     } catch (error) {
       alert('Error adding staff: ' + error.message);
     }
     setIsAddingStaff(false);
+  };
+
+  const toggleStaffSeesAll = async (staff) => {
+    const next = staff.canSeeAll !== true;
+    try {
+      await updateDoc(doc(db, 'staff', staff.id), { canSeeAll: next });
+      setStaffList(prev => prev.map(s => s.id === staff.id ? { ...s, canSeeAll: next } : s));
+    } catch (error) {
+      alert('Error updating staff permission: ' + error.message);
+    }
   };
 
   const toggleStaffAccess = async (staff) => {
@@ -2011,10 +2024,28 @@ const SettingsModal = ({ isOpen, onClose }) => {
             <div className="space-y-6">
               <div className="bg-white p-5 rounded-2xl border border-stone-200 shadow-sm">
                 <h3 className="text-sm font-bold text-[#3a2e26] mb-4">Add New Staff</h3>
-                <form onSubmit={handleAddStaff} className="flex flex-col sm:flex-row gap-3">
-                  <input type="text" placeholder="Staff Name" value={newStaffName} onChange={e => setNewStaffName(e.target.value)} className="flex-1 px-4 py-2.5 rounded-xl border border-stone-300 focus:border-[#4a3b32] outline-none text-sm" required />
-                  <input type="text" placeholder="Password" value={newStaffPassword} onChange={e => setNewStaffPassword(e.target.value)} className="flex-1 px-4 py-2.5 rounded-xl border border-stone-300 focus:border-[#4a3b32] outline-none text-sm" required />
-                  <button type="submit" disabled={isAddingStaff} className="px-6 py-2.5 bg-[#4a3b32] text-white font-semibold rounded-xl hover:bg-[#3a2e26] transition-colors shadow-md">{isAddingStaff ? 'Adding...' : 'Add'}</button>
+                <form onSubmit={handleAddStaff} className="space-y-3">
+                  <div className="flex flex-col sm:flex-row gap-3">
+                    <input type="text" placeholder="Staff Name" value={newStaffName} onChange={e => setNewStaffName(e.target.value)} className="flex-1 px-4 py-2.5 rounded-xl border border-stone-300 focus:border-[#4a3b32] outline-none text-sm" required />
+                    <input type="text" placeholder="Password" value={newStaffPassword} onChange={e => setNewStaffPassword(e.target.value)} className="flex-1 px-4 py-2.5 rounded-xl border border-stone-300 focus:border-[#4a3b32] outline-none text-sm" required />
+                  </div>
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                    <div className="flex-1 flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl border border-stone-200 bg-stone-50/60">
+                      <div className="leading-tight">
+                        <div className="text-sm font-medium text-stone-700">See all programmes</div>
+                        <div className="text-[11px] text-stone-400">Off: sees only published. On: sees everything.</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setNewStaffSeesAll(v => !v)}
+                        className={`w-10 h-6 flex items-center rounded-full p-1 transition-colors flex-shrink-0 ${newStaffSeesAll ? 'bg-[#4a3b32]' : 'bg-stone-300'}`}
+                        aria-pressed={newStaffSeesAll}
+                      >
+                        <span className={`bg-white w-4 h-4 rounded-full shadow-sm transform transition-transform ${newStaffSeesAll ? 'translate-x-4' : 'translate-x-0'}`}></span>
+                      </button>
+                    </div>
+                    <button type="submit" disabled={isAddingStaff} className="px-6 py-2.5 bg-[#4a3b32] text-white font-semibold rounded-xl hover:bg-[#3a2e26] transition-colors shadow-md">{isAddingStaff ? 'Adding...' : 'Add'}</button>
+                  </div>
                 </form>
               </div>
 
@@ -2024,7 +2055,8 @@ const SettingsModal = ({ isOpen, onClose }) => {
                     <tr className="bg-stone-100 text-[10px] sm:text-xs text-stone-500 uppercase tracking-wider">
                       <th className="px-2 sm:px-4 py-2 sm:py-3 font-semibold">Name</th>
                       <th className="px-2 sm:px-4 py-2 sm:py-3 font-semibold">Password</th>
-                      <th className="px-2 sm:px-4 py-2 sm:py-3 font-semibold text-right">Actions</th>
+                      <th className="px-2 sm:px-4 py-2 sm:py-3 font-semibold text-center">See all</th>
+                      <th className="px-2 sm:px-4 py-2 sm:py-3 font-semibold text-right">Access</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-stone-200">
@@ -2037,6 +2069,15 @@ const SettingsModal = ({ isOpen, onClose }) => {
                         <tr key={staff.id} className="hover:bg-stone-50/50">
                           <td className="px-2 sm:px-4 py-2 sm:py-3 font-medium text-[#3a2e26] text-xs sm:text-sm">{staff.name}</td>
                           <td className="px-2 sm:px-4 py-2 sm:py-3 text-xs sm:text-sm text-stone-500">{staff.password}</td>
+                          <td className="px-2 sm:px-4 py-2 sm:py-3 text-center">
+                            <button
+                              onClick={() => toggleStaffSeesAll(staff)}
+                              className={`w-10 h-6 inline-flex items-center rounded-full p-1 transition-colors ${staff.canSeeAll ? 'bg-[#4a3b32]' : 'bg-stone-300'}`}
+                              title={staff.canSeeAll ? 'Sees all programmes' : 'Sees only published programmes'}
+                            >
+                              <div className={`bg-white w-4 h-4 rounded-full shadow-sm transform transition-transform ${staff.canSeeAll ? 'translate-x-4' : 'translate-x-0'}`}></div>
+                            </button>
+                          </td>
                           <td className="px-2 sm:px-4 py-2 sm:py-3 text-right">
                             <div className="flex justify-end items-center gap-2">
                               <button 
@@ -2241,7 +2282,21 @@ const MainApp = () => {
   
   const [printConfig, setPrintConfig] = useState({ timeFilter: 'all', priorityFilter: 'all', viewMode: 'schedule' });
 
-  const permissions = useMemo(() => getPermissions(user.role), [user.role]);
+  // View Only staff marked "See all" also see unpublished entries. Read live, so a change
+  // in Settings applies without signing in again.
+  const [staffSeesAll, setStaffSeesAll] = useState(false);
+  useEffect(() => {
+    if (user.role !== ROLES.PS_VIEW || !user.staffId) { setStaffSeesAll(false); return; }
+    const unsub = onSnapshot(doc(db, 'staff', user.staffId), (snap) => {
+      setStaffSeesAll(snap.exists() && snap.data().canSeeAll === true);
+    }, (err) => { console.error('Staff permission error:', err); setStaffSeesAll(false); });
+    return () => unsub();
+  }, [user.role, user.staffId]);
+
+  const permissions = useMemo(() => {
+    const base = getPermissions(user.role);
+    return { ...base, seesAll: base.canPublish || staffSeesAll };
+  }, [user.role, staffSeesAll]);
   const dateStr = getLocalDateString(currentDate);
 
   useEffect(() => {
@@ -2312,7 +2367,7 @@ const MainApp = () => {
   const displayPrograms = useMemo(() => {
     // First filter by active view mode
     let filtered = programs.filter(p => {
-      if (!permissions.canPublish && !isVisibleToViewers(p)) return false;
+      if (!permissions.seesAll && !isVisibleToViewers(p)) return false;
       if (viewMode === 'schedule') return !p.type || p.type === 'schedule';
       return p.type === 'todo';
     });
@@ -2352,7 +2407,7 @@ const MainApp = () => {
     }
     
     return sorted;
-  }, [programs, sortBy, permissions.canViewPriority, permissions.canPublish, viewMode]);
+  }, [programs, sortBy, permissions.canViewPriority, permissions.seesAll, viewMode]);
 
   const printPrograms = useMemo(() => {
     let filtered = programs.filter(p => {
@@ -3022,7 +3077,7 @@ User said: "${transcript}"`
         <GlobalSearchModal
           isOpen={isSearchOpen}
           onClose={() => closeModal('#search', setIsSearchOpen)}
-          isViewer={!permissions.canPublish}
+          isViewer={!permissions.seesAll}
           onOpenDate={(d) => { setActiveScreen('main'); setViewMode('schedule'); setCurrentDate(new Date(d + 'T00:00:00')); window.scrollTo(0, 0); }}
           onPrint={requestPdfExport}
         />
@@ -3320,8 +3375,8 @@ export default function App() {
     }
   });
 
-  const login = (role, name = 'Admin', rememberMe = false, adminType = null) => {
-    const newUser = { id: 'local-user', role, name, ...(adminType ? { adminType } : {}) };
+  const login = (role, name = 'Admin', rememberMe = false, adminType = null, staffId = null) => {
+    const newUser = { id: 'local-user', role, name, ...(adminType ? { adminType } : {}), ...(staffId ? { staffId } : {}) };
     setUser(newUser);
     sessionStorage.setItem('appUser', JSON.stringify(newUser));
     // Only persist to localStorage if admin chose "Stay logged in"
