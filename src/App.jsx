@@ -1437,6 +1437,55 @@ const ProgramCard = ({ program }) => {
   );
 };
 
+// Asked before every PDF export. Generate stays disabled until "Yes, I have" is chosen.
+const ProtocolReminder = ({ onCancel, onGenerate }) => {
+  const [answer, setAnswer] = useState(null); // 'yes' | 'no' | null
+
+  return (
+    <div className="fixed inset-0 z-[180] bg-black/40 flex items-end sm:items-center justify-center p-4 print:hidden" onClick={onCancel}>
+      <div className="w-full max-w-sm bg-white rounded-3xl shadow-2xl p-6 animate-in fade-in slide-in-from-bottom-4 duration-300" style={{ marginBottom: 'env(safe-area-inset-bottom)' }} onClick={(e) => e.stopPropagation()}>
+        <div className="w-12 h-12 bg-amber-50 border border-amber-200 rounded-full flex items-center justify-center mx-auto mb-3 text-amber-700 text-xl font-bold">!</div>
+        <h3 className="text-base font-semibold text-[#3a2e26] text-center">Reminder before export</h3>
+        <p className="text-sm text-stone-600 text-center mt-2 leading-relaxed">
+          Have you informed the concerned authorities, party office-bearers and others about these programmes, as per protocol?
+        </p>
+
+        <div className="grid grid-cols-2 gap-2 mt-5">
+          <button
+            onClick={() => setAnswer('yes')}
+            className={`py-3 rounded-xl text-sm font-semibold border transition-colors ${answer === 'yes' ? 'bg-green-600 border-green-600 text-white' : 'bg-white border-stone-200 text-stone-700 hover:bg-stone-50'}`}
+          >
+            Yes, I have
+          </button>
+          <button
+            onClick={() => setAnswer('no')}
+            className={`py-3 rounded-xl text-sm font-semibold border transition-colors ${answer === 'no' ? 'bg-red-600 border-red-600 text-white' : 'bg-white border-stone-200 text-stone-700 hover:bg-stone-50'}`}
+          >
+            No
+          </button>
+        </div>
+
+        {answer === 'no' && (
+          <p className="mt-4 text-xs text-red-700 bg-red-50 border border-red-100 rounded-xl px-3 py-2.5 leading-relaxed">
+            Please inform the concerned authorities and party office-bearers as per protocol first. The PDF can be generated only after that.
+          </p>
+        )}
+
+        <button
+          onClick={onGenerate}
+          disabled={answer !== 'yes'}
+          className="w-full mt-4 py-3.5 bg-[#4a3b32] text-white rounded-xl font-semibold hover:bg-[#3a2e26] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+        >
+          Generate PDF
+        </button>
+        <button onClick={onCancel} className="w-full mt-1 py-2.5 text-sm text-stone-500 hover:text-stone-800">
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+};
+
 // Shown after a PDF is built on a phone. The buttons are real taps, so iOS opens
 // the share sheet / PDF viewer in front of the app instead of behind it.
 const PdfReadySheet = ({ pdf, onClose }) => {
@@ -2179,6 +2228,7 @@ const MainApp = () => {
   const [voicePrefill, setVoicePrefill] = useState(null);
   const [isExporting, setIsExporting] = useState(false);
   const [pdfReady, setPdfReady] = useState(null);
+  const [pendingExport, setPendingExport] = useState(null);
   
   const [isInChargeOpen, setIsInChargeOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
@@ -2398,6 +2448,9 @@ const MainApp = () => {
       console.error(e);
     }
   };
+
+  // Every export first asks whether the concerned people were informed as per protocol.
+  const requestPdfExport = (config) => setPendingExport(config);
 
   const handlePdfExport = async (config) => {
     setPrintConfig(config);
@@ -2915,7 +2968,7 @@ User said: "${transcript}"`
         <PrintModal 
           isOpen={isPrintOpen} 
           onClose={() => closeModal('#export', setIsPrintOpen)}
-          onPrint={handlePdfExport}
+          onPrint={requestPdfExport}
           viewMode={viewMode}
           currentDate={currentDate}
           programsCache={programsCache}
@@ -2969,7 +3022,7 @@ User said: "${transcript}"`
           onClose={() => closeModal('#search', setIsSearchOpen)}
           isViewer={!permissions.canPublish}
           onOpenDate={(d) => { setActiveScreen('main'); setViewMode('schedule'); setCurrentDate(new Date(d + 'T00:00:00')); window.scrollTo(0, 0); }}
-          onPrint={handlePdfExport}
+          onPrint={requestPdfExport}
         />
 
         {isExporting && (
@@ -2979,6 +3032,12 @@ User said: "${transcript}"`
               <span className="text-sm font-medium text-[#3a2e26]">Preparing PDF…</span>
             </div>
           </div>
+        )}
+        {pendingExport && (
+          <ProtocolReminder
+            onCancel={() => setPendingExport(null)}
+            onGenerate={() => { const cfg = pendingExport; setPendingExport(null); handlePdfExport(cfg); }}
+          />
         )}
         {pdfReady && <PdfReadySheet pdf={pdfReady} onClose={() => setPdfReady(null)} />}
 
