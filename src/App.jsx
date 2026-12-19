@@ -103,7 +103,7 @@ const ROLES = {
 const ADMIN_TYPES = {
   minister: { label: 'Minister', password: 'shaji@123' },
   ps: { label: 'PS', fullLabel: 'Private Secretary', password: 'PS@123' },
-  pa: { label: 'PA', password: 'PA@123' },
+  pa: { label: 'PA Hisham', password: 'PA@123' },
 };
 
 const getAdminLabel = (adminType) => ADMIN_TYPES[adminType]?.label || adminType;
