@@ -151,8 +151,9 @@ const isPendingRequest = (p) => p.approvalStatus === 'pending';
 const isRejectedRequest = (p) => p.approvalStatus === 'rejected';
 const isInSchedule = (p) => !isPendingRequest(p) && !isRejectedRequest(p);
 
-// Entries created before the publish feature have no `published` field and stay visible.
-const isVisibleToViewers = (p) => p.published !== false;
+// View Only staff (without "See all") see only what an admin has published.
+// Older entries have no `published` field, so they stay hidden until published.
+const isVisibleToViewers = (p) => p.published === true;
 
 const formatTime12 = (time) => {
   if (!time) return '';
@@ -1177,7 +1178,7 @@ const PrintModal = ({ isOpen, onClose, onPrint, viewMode, currentDate, programsC
 
 const ProgramCard = ({ program }) => {
   const { permissions, deleteProgram, toggleCompletion, setEditProgram, togglePublish, toggleTentative } = useContext(AppContext);
-  const isUnpublished = program.published === false;
+  const isUnpublished = program.published !== true;
   const tentative = isTentative(program);
   const placeLabel = [program.constituency, program.district].filter(Boolean).join(', ');
   const [isUpdating, setIsUpdating] = useState(false);
@@ -1373,7 +1374,7 @@ const ProgramCard = ({ program }) => {
                 onPointerDown={(e) => { e.stopPropagation(); setShowOptions(false); }}
               />
               <div className="absolute right-12 top-1/2 -translate-y-1/2 z-50 bg-white rounded-full shadow-lg border border-stone-200 p-1 flex items-center gap-1 animate-in fade-in zoom-in-95 duration-200">
-                {permissions.canPublish && program.published !== undefined && (
+                {permissions.canPublish && !isPendingRequest(program) && (
                   <button
                     onClick={(e) => { e.stopPropagation(); togglePublish(program); setShowOptions(false); }}
                     className={`px-3 py-1.5 text-xs font-semibold rounded-full transition-colors whitespace-nowrap ${isUnpublished ? 'bg-green-600 text-white hover:bg-green-700' : 'text-stone-500 hover:bg-stone-100'}`}
@@ -2921,7 +2922,7 @@ const MainApp = () => {
   // Any of the three admins can publish (or unpublish) any entry.
   const togglePublish = async (program) => {
     try {
-      const willPublish = program.published === false;
+      const willPublish = program.published !== true;
       runInBackground(updateDoc(doc(db, 'programs', program.id), willPublish
         ? { published: true, publishedAt: Date.now(), publishedBy: user.adminType || null }
         : { published: false, publishedAt: null, publishedBy: null }), 'Could not update');
